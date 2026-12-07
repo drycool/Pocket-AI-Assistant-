@@ -240,7 +240,7 @@ if (-not (Test-Path $sumPath)) {
     foreach ($line in [System.IO.File]::ReadAllLines($sumPath)) {
         $line = $line.Trim()
         if (-not $line) { continue }
-        $parts = $line -split '\s+', 2
+        $parts = [regex]::Split($line, '\s+', 2)
         if ($parts.Count -lt 2) { continue }
         $want = $parts[0].ToLower()
         $name = $parts[1]

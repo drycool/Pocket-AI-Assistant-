@@ -31,11 +31,12 @@ if errorlevel 1 (
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%PS1%" -Root "%ROOT%"
 set "RC=%ERRORLEVEL%"
 
-rem Если политика запрещает запуск скриптов, PowerShell вернёт ошибку
-rem ExecutionPolicy до выполнения doctor.ps1 - подскажем обход.
+rem Код 1 — либо есть [FAIL] (устранить), либо PowerShell не смог запустить
+rem скрипт из-за ExecutionPolicy — тогда запустить вручную, как ниже.
 if "%RC%"=="1" (
     echo.
-    echo [i] Если выше было сообщение о ExecutionPolicy - запустите вручную:
+    echo [i] Код 1: либо выше есть [FAIL] ^(устраните^), либо PowerShell не смог
+    echo     запустить скрипт из-за ExecutionPolicy - тогда вручную:
     echo     powershell -NoProfile -ExecutionPolicy Bypass -File "%PS1%"
 )
 exit /b %RC%

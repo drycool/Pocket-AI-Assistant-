@@ -1208,20 +1208,23 @@ func main() {
 		os.Exit(runLink(cfg, *brokerURLFlag))
 	}
 	// Ключ модели: env → интерактивный ввод → конфиг (этап 12). Спрашиваем
-	// только там, где модель реально нужна: брокер и гость уже вышли выше,
-	// поэтому двойной щёлчок по билету лишнего вопроса не задаёт.
-	if keySource, keyErr := resolveAPIKey(&cfg, os.Getenv, readSecretInteractive); keyErr != nil {
-		fmt.Println("[ERROR]", keyErr)
-		os.Exit(2)
-	} else {
-		switch keySource {
-		case envAPIKey, envAPIKeyAlt:
-			fmt.Printf("[i] ключ модели из %s — на диск не записывается.\n", keySource)
-		case keySourcePrompt:
-			fmt.Println("[i] ключ модели введён в консоли на этот сеанс — на диск не записывается.")
+	// только там, где модель реально нужна: брокер, гость и -selftest уже
+	// вышли/не вызывают модель, поэтому двойной щёлчок по билету и
+	// неинтерактивный -selftest лишнего вопроса не задают.
+	if !*selfTestFlag {
+		if keySource, keyErr := resolveAPIKey(&cfg, os.Getenv, readSecretInteractive); keyErr != nil {
+			fmt.Println("[ERROR]", keyErr)
+			os.Exit(2)
+		} else {
+			switch keySource {
+			case envAPIKey, envAPIKeyAlt:
+				fmt.Printf("[i] ключ модели из %s — на диск не записывается.\n", keySource)
+			case keySourcePrompt:
+				fmt.Println("[i] ключ модели введён в консоли на этот сеанс — на диск не записывается.")
+			}
 		}
+		sessionCfg = cfg
 	}
-	sessionCfg = cfg
 	if *remoteFlag != "" {
 		// Три способа попасть в сессию: создать (new), выбрать ждущего гостя
 		// (list) или ввести его код (<6 hex>). Второй и третий не требуют

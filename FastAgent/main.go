@@ -66,6 +66,7 @@ type ThinkingOpt struct {
 type Config struct {
 	AccessLevel          int          `json:"access_level"`            // 0..3
 	FullAccess           bool         `json:"full_access"`             // клиент дал согласие: L3 + запись в системные каталоги
+	AskKey               bool         `json:"ask_key"`                 // спрашивать ключ в консоли на каждый старт (полевой режим)
 	Stream               bool         `json:"stream"`                  // SSE-стриминг ответа
 	AutoFollowup         bool         `json:"auto_followup"`           // отдавать вывод команды модели
 	ShowReasoning        bool         `json:"show_reasoning"`          // печатать "размышления" модели
@@ -1206,6 +1207,21 @@ func main() {
 		ensureUTF8Console()
 		os.Exit(runLink(cfg, *brokerURLFlag))
 	}
+	// Ключ модели: env → интерактивный ввод → конфиг (этап 12). Спрашиваем
+	// только там, где модель реально нужна: брокер и гость уже вышли выше,
+	// поэтому двойной щёлчок по билету лишнего вопроса не задаёт.
+	if keySource, keyErr := resolveAPIKey(&cfg, os.Getenv, readSecretInteractive); keyErr != nil {
+		fmt.Println("[ERROR]", keyErr)
+		os.Exit(2)
+	} else {
+		switch keySource {
+		case envAPIKey, envAPIKeyAlt:
+			fmt.Printf("[i] ключ модели из %s — на диск не записывается.\n", keySource)
+		case keySourcePrompt:
+			fmt.Println("[i] ключ модели введён в консоли на этот сеанс — на диск не записывается.")
+		}
+	}
+	sessionCfg = cfg
 	if *remoteFlag != "" {
 		// Три способа попасть в сессию: создать (new), выбрать ждущего гостя
 		// (list) или ввести его код (<6 hex>). Второй и третий не требуют

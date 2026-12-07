@@ -45,6 +45,12 @@ cp -f "$ROOT/RUN-REMOTE-TEST.txt"          "$KIT/RUN-REMOTE-TEST.txt"
 cp -f "$ROOT/START.bat"                    "$KIT/START.bat"
 echo "[+] README.md, FastAgent-README.md, FIELD-TEST.md, RUN-FIELD-TEST.txt, RUN-REMOTE-TEST.txt, START.bat"
 
+# --- доктор: один запуск перед агентом (этап 12) ---
+mkdir -p "$KIT/bin"
+cp -f "$ROOT/bin/doctor.bat"               "$KIT/bin/doctor.bat"
+cp -f "$ROOT/scripts/doctor.ps1"           "$KIT/scripts/doctor.ps1"
+echo "[+] bin/doctor.bat + scripts/doctor.ps1"
+
 # --- сценарии оператора (R5): корень + разделы (medoc/, network/, …) ---
 mkdir -p "$KIT/scenarios"
 cp -r "$ROOT/scenarios/." "$KIT/scenarios/"
@@ -66,6 +72,11 @@ cat > "$KIT/README-FIRST.txt" <<EOF
 
 ПОРЯДОК ДЕЙСТВИЙ
 ----------------
+0. ПЕРЕД запуском — проверка комплекта (2-5 секунд):
+   bin\doctor.bat (или START.bat [9]).
+   [FAIL] — устранить до работы, [!] — советы. Проверяет: скорость
+   флешки, доступность провайдеров, запреты системы (RestrictRun,
+   файрвол, прокси, AppLocker), целостность SHA256SUMS, локаль/кодировку.
 1. Вставить флешку admin-stick в гостевой Windows-ПК.
    SmartScreen: «Подробнее → Выполнить в любом случае».
 2. Запустить из КОРНЯ флешки (не из FieldKit):
@@ -104,7 +115,9 @@ fastagent.exe                 windows/amd64 — главный бинарник
 fastagent-linux-arm64         отладка на Pi5 (aarch64), не обязателен на Windows
 fastagent-linux-amd64         оффлайн-путь: загрузочная Ubuntu на x86_64 (REMOTE-DIAG §8)
 config.fast.example.json      образец: скопировать в Data\config.fast.json + ключ
-START.bat                     меню флешки: [6] чат/кейс, [7] полевой тест
+START.bat                     меню флешки: [6] чат/кейс, [7] полевой тест, [9] doctor
+bin\doctor.bat                полевая проверка комплекта перед запуском
+scripts\doctor.ps1            её движок (PowerShell 3.0+, Win7 — поставить WMF)
 tests/                        входные файлы 8 полевых сессий
 scripts/field-test-fastagent.bat  прогонщик (из корня флешки — START.bat [7])
 SHA256SUMS.txt                контрольные суммы (проверка: sha256sum -c)
@@ -116,6 +129,7 @@ echo "[+] README-FIRST.txt"
   cd "$KIT"
   sha256sum fastagent.exe config.fast.example.json README.md FastAgent-README.md \
             FIELD-TEST.md RUN-FIELD-TEST.txt RUN-REMOTE-TEST.txt README-FIRST.txt START.bat tests/*.txt \
+            bin/doctor.bat scripts/doctor.ps1 \
             scripts/field-test-fastagent.bat > SHA256SUMS.txt 2>/dev/null || true
   find scenarios -name '*.json' | sort | xargs sha256sum >> SHA256SUMS.txt
   [[ -f scenarios/README.md ]] && sha256sum scenarios/README.md >> SHA256SUMS.txt

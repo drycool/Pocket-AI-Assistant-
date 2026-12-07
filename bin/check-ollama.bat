@@ -7,15 +7,18 @@ rem  Проверка связи с локальной моделью (Ollama н
 rem  + автонастройка Data\config.json под доступный адрес.
 rem
 rem  Приоритет эндпоинтов:
+rem  С 07.12.2026 шлюз на Pi слушает 127.0.0.1 и 100.124.79.91 (Tailscale),
+rem  поэтому [1] снаружи недоступен, а [2] - доступен и будит gpu2 по WoL.
+rem
 rem    [1] Raspberry Pi 192.168.11.111:11434   - шлюз 24/7 (LAN): будит gpu2
 rem    [2] Raspberry Pi 100.124.79.91:11434  - шлюз 24/7 (Tailscale):
 rem        работает из любой сети, сам будит gpu2
-rem    [3] gpu2 напрямую 100.121.254.115:11434 - Tailscale (из любой сети)
+rem    [3] gpu2 напрямую 100.121.254.115:8081  - Tailscale (из любой сети),
 rem    [4] Публичный (адрес и порт из Data\config.public.json, порт 11434)
 rem        - проброс порта на роутере: работает из любого интернета БЕЗ
 rem        Tailscale (нужен токен в config.public.json; проверка
 rem        пропускается, если файла нет). Хост может быть IP или DDNS-именем.
-rem    [5] gpu2 напрямую 192.168.11.87:11434  - LAN (без Tailscale)
+rem    [5] gpu2 напрямую 192.168.11.87:8081   - LAN (без Tailscale)
 rem
 rem  Использование:
 rem    check-ollama.bat          - ручной режим (пауза в конце)
@@ -49,7 +52,7 @@ set "PI_OK=0"
 :PITS_CHECK
 powershell -NoProfile -ExecutionPolicy Bypass -File "%PS1%" -HostIP 100.124.79.91 >nul 2>&1
 if errorlevel 1 goto :PITS_KO
-echo   [OK]  Raspberry Pi 100.124.79.91:11434  - доступен, шлюз будит gpu2
+echo   [OK]  Raspberry Pi 100.124.79.91:11434  - доступен, шлюз будит gpu2 (Qwen4)
 set "PITS_OK=1"
 goto :TS_CHECK
 :PITS_KO
@@ -57,13 +60,13 @@ echo   [--]  Raspberry Pi 100.124.79.91:11434  - недоступен
 set "PITS_OK=0"
 
 :TS_CHECK
-powershell -NoProfile -ExecutionPolicy Bypass -File "%PS1%" -HostIP 100.121.254.115 >nul 2>&1
+powershell -NoProfile -ExecutionPolicy Bypass -File "%PS1%" -HostIP 100.121.254.115 -Port 8081 >nul 2>&1
 if errorlevel 1 goto :TS_KO
-echo   [OK]  Tailscale 100.121.254.115:11434  - доступен
+echo   [OK]  Tailscale 100.121.254.115:8081  - доступен (Qwen4 на gpu2)
 set "TS_OK=1"
 goto :PUB_CHECK
 :TS_KO
-echo   [--]  Tailscale 100.121.254.115:11434  - недоступен
+echo   [--]  Tailscale 100.121.254.115:8081  - недоступен
 set "TS_OK=0"
 
 :PUB_CHECK
@@ -96,13 +99,13 @@ goto :EOF
 
 
 :LAN_CHECK
-powershell -NoProfile -ExecutionPolicy Bypass -File "%PS1%" -HostIP 192.168.11.87 >nul 2>&1
+powershell -NoProfile -ExecutionPolicy Bypass -File "%PS1%" -HostIP 192.168.11.87 -Port 8081 >nul 2>&1
 if errorlevel 1 goto :LAN_KO
-echo   [OK]  LAN 192.168.11.87:11434  - доступен
+echo   [OK]  LAN 192.168.11.87:8081  - доступен (Qwen4 на gpu2)
 set "LAN_OK=1"
 goto :PICK
 :LAN_KO
-echo   [--]  LAN 192.168.11.87:11434  - недоступен
+echo   [--]  LAN 192.168.11.87:8081  - недоступен
 set "LAN_OK=0"
 
 :PICK

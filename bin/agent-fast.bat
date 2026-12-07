@@ -3,7 +3,7 @@ chcp 65001 >nul
 setlocal
 
 rem ============================================================
-rem  FastAgent — быстрый агент (DeepSeek-first, уровни доступа L0..L3)
+rem  FastAgent — быстрый агент (Qwen4-35B первой через шлюз pi5, DeepSeek — резерв; уровни L0..L3)
 rem
 rem    agent-fast.bat                      уровень из Data\config.fast.json
 rem    agent-fast.bat 1                    принудительно L1 (только чтение)

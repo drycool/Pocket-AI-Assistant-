@@ -6,12 +6,13 @@
 #  Сервис: ollama-gateway.service — автозапуск при загрузке Pi,
 #          перезапуск при сбое.
 #
-#  Шлюз слушает только 127.0.0.1:11434 (28.11.2026: раньше слушал 0.0.0.0,
-#  то есть был доступен из всей LAN/Tailscale без токена — aegis считает такой
-#  bind опасным). Клиенты шлюза локальные: hermes и aegis relay.
-#  Нужен сетевой доступ — перечислить адреса:
-#      LISTEN_HOSTS=127.0.0.1,100.124.79.91 sudo bash scripts/install-gateway.sh
-#      LISTEN_HOSTS=0.0.0.0                sudo bash scripts/install-gateway.sh  # старое поведение
+#  Шлюз слушает 127.0.0.1:11434 и Tailscale-адрес pi5 (с 07.12.2026):
+#  локальные клиенты — hermes и aegis relay; по Tailscale ходит флешка
+#  admin-stick, чтобы шлюз сам будил gpu2 по WoL (напрямую gpu2:8081 работает
+#  только когда машина уже проснулась). LAN/публичный адрес НЕ включается:
+#  NAT с интернета попадал бы на 192.168.11.111:11434.
+#      LISTEN_HOSTS=127.0.0.1,100.124.79.91 sudo bash scripts/install-gateway.sh   # боевой
+#      LISTEN_HOSTS=127.0.0.1               sudo bash scripts/install-gateway.sh   # только Pi
 #
 #  Защита внешнего доступа (проброс порта): задайте токен ДО запуска:
 #      AUTH_TOKEN=мой-секрет sudo bash scripts/install-gateway.sh
@@ -23,14 +24,14 @@ SERVICE="ollama-gateway"
 SRC="$(cd "$(dirname "$0")" && pwd)/pi-ollama-gateway.py"
 DEST="/usr/local/bin/pi-ollama-gateway.py"
 
-# Адреса прослушивания: по умолчанию только localhost.
-LISTEN_HOSTS="${LISTEN_HOSTS:-127.0.0.1}"
+# Адреса прослушивания: боевой набор — localhost + Tailscale pi5.
+LISTEN_HOSTS="${LISTEN_HOSTS:-127.0.0.1,100.124.79.91}"
 
-# Боевые параметры gpu2 (проверено по systemctl cat на pi5 28.11.2026).
+# Боевые параметры gpu2 (проверено по systemctl cat на pi5 07.12.2026).
 GPU2_HOST="${GPU2_HOST:-192.168.11.87}"
-GPU2_PORT="${GPU2_PORT:-8080}"          # Ollama на gpu2 отдаёт 8080, не 11434
+GPU2_PORT="${GPU2_PORT:-8081}"          # Qwen4-35B: qwen4.service на gpu2, окно 262144
 GPU2_MAC="${GPU2_MAC:-50:3d:d1:37:43:3a}"   # MAC сменился после замены матплаты
-MODEL="${MODEL:-ornith-1.5-35b-256k:latest}"
+MODEL="${MODEL:-qwen4-35b-a3b-ud-q4_k_xl}"
 PRELOAD="${PRELOAD:-0}"
 
 if [ "$(id -u)" -ne 0 ]; then

@@ -1,11 +1,11 @@
 {
   "providers": [
     {
-      "name": "Local-Ollama-gpu2",
+      "name": "Local-qwen4-gpu2",
       "type": "openai",
-      "base_url": "http://192.168.11.87:11434/v1",
+      "base_url": "http://192.168.11.87:8081/v1",
       "api_key": "ollama",
-      "model": "qwen3:8b",
+      "model": "qwen4-35b-a3b-ud-q4_k_xl",
       "reasoning_effort": "none"
     }
   ]

@@ -1,17 +1,25 @@
 {
-  "_note": "Образец конфига FastAgent. Скопируйте в Data/config.fast.json. Ключ можно не вставлять: задайте FA_API_KEY/FASTAGENT_API_KEY в окружении или ask_key: true — тогда ключ спросят в консоли и на диск он не запишется. Приоритет = порядок в списке: первым идёт облако (быстро), локальная Ollama — резерв на случай отсутствия интернета.",
+  "_note": "Образец конфига FastAgent. Скопируйте в Data/config.fast.json. Ключ можно не вставлять: задайте FA_API_KEY/FASTAGENT_API_KEY в окружении или ask_key: true — ключ спросят в консоли и на диск он не запишется. Приоритет = порядок: первой локальная Qwen4-35B через шлюз pi5 по Tailscale (100.124.79.91:11434) — шлюз сам будит gpu2 по WoL; облако — резерв. Таймаут первого токена 60 с: холодная побудка gpu2 занимает ~15-40 с.",
   "access_level": 1,
   "stream": true,
   "auto_followup": true,
   "max_tokens": 900,
   "temperature": 0,
-  "first_token_timeout_sec": 25,
-  "total_timeout_sec": 180,
+  "first_token_timeout_sec": 60,
+  "total_timeout_sec": 300,
   "history_limit": 10,
   "show_reasoning": false,
   "ask_key": false,
   "windows_encoding": "auto",
   "providers": [
+    {
+      "name": "Local-qwen4-gpu2-via-Pi",
+      "type": "openai",
+      "base_url": "http://100.124.79.91:11434/v1",
+      "api_key": "ollama",
+      "model": "qwen4-35b-a3b-ud-q4_k_xl",
+      "reasoning_effort": "none"
+    },
     {
       "name": "DeepSeek-Cloud",
       "type": "openai",
@@ -21,14 +29,6 @@
       "thinking": {
         "type": "disabled"
       }
-    },
-    {
-      "name": "Local-Ollama-gpu2-via-Pi",
-      "type": "openai",
-      "base_url": "http://192.168.11.111:11434/v1",
-      "api_key": "ollama",
-      "model": "qwen3:8b",
-      "reasoning_effort": "none"
     }
   ],
   "rag": {

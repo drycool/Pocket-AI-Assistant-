@@ -1272,7 +1272,7 @@ func main() {
 	lines := newLineSource(os.Stdin)
 
 	fmt.Println("===================================================")
-	fmt.Println("        FASTAGENT — быстрый агент (DeepSeek-first)")
+	fmt.Println("        FASTAGENT — быстрый агент (Qwen4 первой, DeepSeek — резерв)")
 	fmt.Println("===================================================")
 	if len(cfg.Providers) == 0 {
 		fmt.Println("[ERROR] В конфиге нет провайдеров. Возьмите Data/config.fast.example.json")

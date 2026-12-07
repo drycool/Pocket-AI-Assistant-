@@ -1,12 +1,12 @@
 {
-  "_note": "Для чисто локальной работы оставьте только первый провайдер (Local-Ollama-gpu2, reasoning_effort=none отключает thinking). Остальные — опциональный облачный fallback (требуются API-ключи).",
+  "_note": "Для чисто локальной работы оставьте только первый провайдер (Qwen4-35B через шлюз pi5 по Tailscale 100.124.79.91:11434 — будит gpu2; reasoning_effort=none отключает thinking). Остальные — опциональный облачный fallback (требуются API-ключи).",
   "providers": [
     {
-      "name": "Local-Ollama-gpu2",
+      "name": "Local-qwen4-gpu2-via-Pi",
       "type": "openai",
-      "base_url": "http://100.121.254.115:11434/v1",
+      "base_url": "http://100.124.79.91:11434/v1",
       "api_key": "ollama",
-      "model": "qwen3:8b",
+      "model": "qwen4-35b-a3b-ud-q4_k_xl",
       "reasoning_effort": "none"
     },
     {

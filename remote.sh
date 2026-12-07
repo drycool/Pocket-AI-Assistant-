@@ -16,6 +16,9 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PORT="${FASTAGENT_PORT:-8866}"
+# BIND: 127.0.0.1 — только этот хост; 0.0.0.0 — доступ по локальной сети
+# (гость в Data/config.fast.json указывает http://<ip-pi5>:<порт>/fa).
+BIND="${FASTAGENT_BIND:-127.0.0.1}"
 URL="http://127.0.0.1:${PORT}"
 DATA="$ROOT/Data"
 LOGS="$DATA/logs"
@@ -52,7 +55,7 @@ win_exe() {
   return 1
 }
 
-port_busy() { ss -ltn 2>/dev/null | grep -q "127.0.0.1:${PORT} "; }
+port_busy() { ss -ltn 2>/dev/null | awk -v p=":${PORT}$" '$4 ~ p { found=1 } END { exit !found }'; }
 
 # PID процесса, который держит порт (своими средствами, без пароля).
 port_pid() {
@@ -86,20 +89,26 @@ start_broker() {
       kill "$pid" 2>/dev/null || true
       for _ in $(seq 20); do port_busy || break; sleep 0.1; done
     else
-      echo "[=] брокер уже слушает 127.0.0.1:${PORT} (PID ${pid:-?})"
+      echo "[=] брокер уже слушает (PID ${pid:-?}); BIND=${BIND} PORT=${PORT}"
       return 0
     fi
   fi
 
-  echo "[*] запускаю брокер: 127.0.0.1:${PORT}, журнал $BROKER_LOG"
-  setsid nohup "$e" -broker -broker-addr "127.0.0.1:${PORT}" \
+  echo "[*] запускаю брокер: ${BIND}:${PORT}, журнал $BROKER_LOG"
+  setsid nohup "$e" -broker -broker-addr "${BIND}:${PORT}" \
       -broker-secret "$s" -ticket-exe "$t" >>"$BROKER_LOG" 2>&1 &
   pid=$!
   echo "$pid" > "$PID_FILE"
 
   local i
   for i in $(seq 50); do
-    port_busy && { echo "[OK] брокер поднялся (PID $pid)"; return 0; }
+    port_busy && { echo "[OK] брокер поднялся (PID $pid, ${BIND}:${PORT})";
+      if [[ "$BIND" != "127.0.0.1" ]]; then
+        local ip
+        ip="$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src"){print $(i+1); exit}}')"
+        [[ -n "$ip" ]] && echo "[i] по локальной сети: http://$ip:${PORT}/fa — этот адрес гостю в remote.broker_url"
+      fi
+      return 0; }
     kill -0 "$pid" 2>/dev/null || break
     sleep 0.1
   done
@@ -117,7 +126,7 @@ cmd_status() {
   echo "билеты:   $TICKETS"
   if port_busy; then
     pid="$(port_pid || true)"
-    echo "брокер:   слушает 127.0.0.1:${PORT} (PID ${pid:-?}), журнал $BROKER_LOG"
+    echo "брокер:   слушает ${BIND}:${PORT} (PID ${pid:-?}), журнал $BROKER_LOG"
   else
     echo "брокер:   не запущен (поднимется при ./remote.sh)"
   fi

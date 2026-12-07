@@ -65,6 +65,7 @@ type ThinkingOpt struct {
 
 type Config struct {
 	AccessLevel          int          `json:"access_level"`            // 0..3
+	FullAccess           bool         `json:"full_access"`             // клиент дал согласие: L3 + запись в системные каталоги
 	Stream               bool         `json:"stream"`                  // SSE-стриминг ответа
 	AutoFollowup         bool         `json:"auto_followup"`           // отдавать вывод команды модели
 	ShowReasoning        bool         `json:"show_reasoning"`          // печатать "размышления" модели
@@ -1141,7 +1142,7 @@ func main() {
 	brokerURLFlag := flag.String("broker-url", "",
 		"адрес брокера для -link/-remote (переопределяет remote.broker_url из конфига)")
 	remoteFlag := flag.String("remote", "",
-		"оператор: new — создать сессию, положить файл-билет и вести её из консоли")
+		"оператор: new — создать сессию с файлом-билетом; list — выбрать ждущего гостя; <6 hex> — по коду")
 	remoteCmdFlag := flag.String("remote-cmd", "",
 		"оператор: одна команда для -remote new, без REPL (например, \"diag\")")
 	plainFlag := flag.Bool("plain", false,
@@ -1175,6 +1176,17 @@ func main() {
 		cfg.AccessLevel = *levelFlag
 	}
 	currentLevel = cfg.AccessLevel
+	// full_access — явное согласие клиента, записанное в конфиг НА САМОМ госте.
+	// Включает L3 (в том числе удалённо) и снимает защиту системных каталогов от
+	// записи. По сети этот ключ включить нельзя: конфиг читается локально, а
+	// значит согласие даётся владельцем машины, а не оператором.
+	if cfg.FullAccess {
+		fullAccessEnabled = true
+		if currentLevel < L3Admin {
+			currentLevel = L3Admin
+		}
+		fmt.Println("[!] full_access: согласие клиента — уровень L3, запись в системные каталоги разрешена.")
+	}
 
 	// Файл-билет: имя fastagent-<код>.exe — это уже команда «я гость». Без
 	// этого обещанный двойной щёлчок по билету открывал обычный агент, и связь
@@ -1195,8 +1207,12 @@ func main() {
 		os.Exit(runLink(cfg, *brokerURLFlag))
 	}
 	if *remoteFlag != "" {
-		if strings.ToLower(strings.TrimSpace(*remoteFlag)) != "new" {
-			fmt.Println("[!] В R1 поддерживается только: -remote new (создать сессию).")
+		// Три способа попасть в сессию: создать (new), выбрать ждущего гостя
+		// (list) или ввести его код (<6 hex>). Второй и третий не требуют
+		// переносить ссылку: гость открыл сессию сам и показал код.
+		remoteTarget := strings.ToLower(strings.TrimSpace(*remoteFlag))
+		if remoteTarget != "new" && remoteTarget != "list" && remoteTarget != "auto" && !validRemoteCode(remoteTarget) {
+			fmt.Println("[!] -remote: new — создать сессию; list — выбрать ждущего гостя; <код> — подключиться к нему.")
 			os.Exit(2)
 		}
 		ensureUTF8Console()
@@ -1208,7 +1224,7 @@ func main() {
 		archiveMemoryDir = strings.TrimSpace(*memoryDirFlag)
 		archiveReindex = *reindexFlag
 		archiveJevDir = strings.TrimSpace(*jevDirFlag)
-		os.Exit(runRemote(cfg, *brokerURLFlag, *brokerSecret, *remoteCmdFlag))
+		os.Exit(runRemote(cfg, *brokerURLFlag, *brokerSecret, *remoteCmdFlag, remoteTarget))
 	}
 	if *serveFlag {
 		// В HTTP-режиме инструменты выключены: команды и запись файлов по HTTP

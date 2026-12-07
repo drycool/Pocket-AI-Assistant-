@@ -45,37 +45,71 @@ run и put выполняются по политике ГОСТЯ. Изменя
 после сверки sha256. save пишет архив сессии (шаги, отказы, журнал гостя) в
 Data/logs/remote-*.txt и, если задан -memory-dir, уроки в память Jev.`
 
-// runRemote — вся операторская часть: сессия, файл-билет, ожидание гостя,
-// затем REPL или одна команда (-remote-cmd).
-func runRemote(cfg Config, brokerURL, secret, oneCmd string) int {
-	base := strings.TrimRight(firstNonEmpty(brokerURL, cfg.Remote.BrokerURL, "http://127.0.0.1:8866"), "/")
+// runRemote — вся операторская часть: сессия (или подключение к уже открытой),
+// ожидание гостя, затем REPL или одна команда (-remote-cmd).
+//
+// target: "new" — создать сессию (код переносим билетом), "list" — выбрать
+// ждущего гостя из списка, 6 hex — подключиться к названной сессии. Второй и
+// третий путь — без переноса ссылки и без переименования файла: гость открыл
+// сессию сам и показал код.
+func runRemote(cfg Config, brokerURL, secret, oneCmd, target string) int {
+	base := remoteNormalizeBase(firstNonEmpty(brokerURL, cfg.Remote.BrokerURL, "http://127.0.0.1:8866"))
 	secret = firstNonEmpty(secret, cfg.Remote.Secret)
-	code, _, err := remoteCreateSession(base, secret)
-	if err != nil {
-		fmt.Printf("[ERROR] сессия не создана: %v\n", err)
-		return 1
-	}
-	fmt.Println("===================================================")
-	fmt.Println("        FASTAGENT — консоль удалённой диагностики (R1–R5)")
-	fmt.Println("===================================================")
-	fmt.Printf("Сессия: %s | брокер: %s\n", code, base)
-	if path, terr := remoteTicketFile(cfg, code); terr == nil {
-		fmt.Printf("Файл-билет: %s\n", path)
-		fmt.Println("Перетащите его в окно AnyDesk; гость дважды щёлкнет — и подключится.")
-	} else {
-		fmt.Printf("[!] Файл-билет не подготовлен: %v\n", terr)
-		fmt.Println("    Тогда гость запускается со своего exe и вводит код вручную: " + code)
-	}
+	target = strings.ToLower(strings.TrimSpace(target))
 
 	events := make(chan remoteEvent, 64)
-	go remoteListenEvents(base, code, secret, events)
+	var code string
+	var key []byte
+	var ok bool
 
-	// Ждём пару: до этого подписывать команды нечем (ключа ещё нет).
-	fmt.Println("[i] Жду подключения гостя (окно 15 минут, Ctrl+C — отмена)…")
-	key, ok := remoteWaitPair(events, code, remotePairWindow)
-	if !ok {
-		fmt.Println("[!] Гость не подключился.")
-		return 1
+	if target == "new" {
+		var err error
+		code, _, err = remoteCreateSession(base, secret)
+		if err != nil {
+			fmt.Printf("[ERROR] сессия не создана: %v\n", err)
+			return 1
+		}
+		fmt.Println("===================================================")
+		fmt.Println("        FASTAGENT — консоль удалённой диагностики (R1–R5)")
+		fmt.Println("===================================================")
+		fmt.Printf("Сессия: %s | брокер: %s\n", code, base)
+		if path, terr := remoteTicketFile(cfg, code); terr == nil {
+			fmt.Printf("Файл-билет: %s\n", path)
+			fmt.Println("Перетащите его в окно AnyDesk; гость дважды щёлкнет — и подключится.")
+		} else {
+			fmt.Printf("[!] Файл-билет не подготовлен: %v\n", terr)
+			fmt.Println("    Тогда гость запускает свой fastagent.exe -link и диктует код: " + code)
+		}
+		go remoteListenEvents(base, code, secret, events)
+		// Ждём пару: до этого подписывать команды нечем (ключа ещё нет).
+		fmt.Println("[i] Жду подключения гостя (окно 15 минут, Ctrl+C — отмена)…")
+		key, ok = remoteWaitPair(events, code, remotePairWindow)
+		if !ok {
+			fmt.Println("[!] Гость не подключился.")
+			return 1
+		}
+	} else {
+		if target == "list" || target == "auto" {
+			code = remotePickGuest(base, secret)
+			if code == "" {
+				return 1
+			}
+		} else {
+			if !validRemoteCode(target) {
+				fmt.Printf("[!] «%s» не код сессии (6 hex). Варианты: -remote new | list | <код>\n", target)
+				return 2
+			}
+			code = target
+		}
+		fmt.Println("===================================================")
+		fmt.Println("        FASTAGENT — консоль удалённой диагностики (R1–R5)")
+		fmt.Println("===================================================")
+		fmt.Printf("Сессия: %s | брокер: %s\n", code, base)
+		go remoteListenEvents(base, code, secret, events)
+		key, ok = remoteAttach(base, secret, code, events)
+		if !ok {
+			return 1
+		}
 	}
 	fmt.Println("[OK] Гость на связи. Дальше — меню; старая консоль команд: -plain.")
 	if archiveMemoryDir != "" {
@@ -863,6 +897,140 @@ func remoteCloseSession(base, secret, code string) {
 	body, _ := json.Marshal(map[string]string{"code": code})
 	if err := remoteJSON(http.MethodPost, base+"/fa/close", secret, body, nil); err != nil {
 		fmt.Printf("[!] закрыть сессию не удалось: %v\n", err)
+	}
+}
+
+// remoteStatus — состояние сессии глазами оператора.
+type remoteStatus struct {
+	Code       string
+	Paired     bool
+	Closed     bool
+	Name       string
+	Host       string
+	User       string
+	GuestToken string
+}
+
+// remoteSessionStatus — спросить брокера о сессии. Ручек две (SSE и статус),
+// потому что SSE мог отстать, а ключ подписи нужен до первой команды.
+func remoteSessionStatus(base, secret, code string) (remoteStatus, error) {
+	var out struct {
+		Code       string `json:"code"`
+		Paired     bool   `json:"paired"`
+		Closed     bool   `json:"closed"`
+		Name       string `json:"name"`
+		Host       string `json:"host"`
+		User       string `json:"user"`
+		GuestToken string `json:"guest_token"`
+	}
+	if err := remoteJSON(http.MethodGet, base+"/fa/status?code="+code, secret, nil, &out); err != nil {
+		return remoteStatus{}, err
+	}
+	return remoteStatus{
+		Code: out.Code, Paired: out.Paired, Closed: out.Closed,
+		Name: out.Name, Host: out.Host, User: out.User, GuestToken: out.GuestToken,
+	}, nil
+}
+
+// describe — как назвать гостя в списке и в приветствии.
+func (st remoteStatus) describe() string {
+	if st.Name != "" {
+		return st.Name
+	}
+	if st.Host != "" {
+		return st.Host
+	}
+	return st.Code
+}
+
+// remoteAttach — подключиться к сессии, которую открыл гость. Ключ берётся из
+// /fa/status: гость уже пара (он открыл сессию сам), поэтому ждать события
+// paired не нужно — в отличие от пути -remote new.
+func remoteAttach(base, secret, code string, events <-chan remoteEvent) ([]byte, bool) {
+	st, err := remoteSessionStatus(base, secret, code)
+	if err != nil {
+		fmt.Printf("[ERROR] сессия %s: %v\n", code, err)
+		fmt.Println("        Проверьте код и срок: сессия живёт 2 часа, простаивая — 15 минут.")
+		return nil, false
+	}
+	if st.Closed {
+		fmt.Printf("[!] Сессия %s уже закрыта.\n", code)
+		return nil, false
+	}
+	if st.Paired && st.GuestToken != "" {
+		fmt.Printf("[OK] Гость на связи: %s\n", st.describe())
+		return remoteDeriveKey(code, st.GuestToken), true
+	}
+	fmt.Println("[i] Гость ещё не подключился — жду пару (окно 15 минут, Ctrl+C — отмена)…")
+	return remoteWaitPair(events, code, remotePairWindow)
+}
+
+// remotePickGuest — список ждущих гостей и выбор номера. Это и есть замена
+// передаче кода: гость назвал себя сам, оператору остаётся ткнуть в строку.
+func remotePickGuest(base, secret string) string {
+	var out struct {
+		Sessions []struct {
+			Code      string `json:"code"`
+			Name      string `json:"name"`
+			Host      string `json:"host"`
+			User      string `json:"user"`
+			Paired    bool   `json:"paired"`
+			GuestMade bool   `json:"guest_made"`
+			AgeSec    int    `json:"age_sec"`
+		} `json:"sessions"`
+	}
+	if err := remoteJSON(http.MethodGet, base+"/fa/list", secret, nil, &out); err != nil {
+		fmt.Printf("[ERROR] список сессий: %v\n", err)
+		fmt.Println("        Нужен секрет брокера: -broker-secret или remote.secret в конфиге.")
+		return ""
+	}
+	if len(out.Sessions) == 0 {
+		fmt.Println("[!] Никто не ждёт подключения.")
+		fmt.Println("    Попросите клиента запустить fastagent.exe (или START.bat -> удалённая диагностика).")
+		return ""
+	}
+	fmt.Println("Ждут подключения:")
+	for i, s := range out.Sessions {
+		who := s.Name
+		if who == "" {
+			who = s.Host
+		}
+		if who == "" {
+			who = "гость"
+		}
+		mark := "ждёт"
+		if s.Paired {
+			mark = "пара есть"
+		}
+		fmt.Printf("  %d) %-32s код %s  %s, %s\n", i+1, who, s.Code, mark, humanAge(s.AgeSec))
+	}
+	if len(out.Sessions) == 1 {
+		fmt.Printf("[i] Ждёт одна сессия — беру %s.\n", out.Sessions[0].Code)
+		return out.Sessions[0].Code
+	}
+	fmt.Print("Номер сессии (Enter — отмена): ")
+	line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+	line = strings.TrimSpace(line)
+	if line == "" {
+		return ""
+	}
+	n, err := strconv.Atoi(line)
+	if err != nil || n < 1 || n > len(out.Sessions) {
+		fmt.Println("[!] Нет такого номера.")
+		return ""
+	}
+	return out.Sessions[n-1].Code
+}
+
+// humanAge — «12 с», «4 мин»: срок жизни сессии видно глазом.
+func humanAge(sec int) string {
+	switch {
+	case sec < 60:
+		return strconv.Itoa(sec) + " с"
+	case sec < 3600:
+		return strconv.Itoa(sec/60) + " мин"
+	default:
+		return strconv.Itoa(sec/3600) + " ч"
 	}
 }
 

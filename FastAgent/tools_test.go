@@ -195,6 +195,26 @@ func TestProtectedWritePath(t *testing.T) {
 	}
 }
 
+func TestFullAccessLiftsSystemWriteProtection(t *testing.T) {
+	sysPath := "/etc/passwd"
+	rootPath := "/"
+	if runtime.GOOS == "windows" {
+		sysPath = `C:\Windows\System32\x.dll`
+		rootPath = `C:\`
+	}
+	if !isProtectedWritePath(sysPath) {
+		t.Fatalf("%s должен быть защищён по умолчанию", sysPath)
+	}
+	fullAccessEnabled = true
+	defer func() { fullAccessEnabled = false }()
+	if isProtectedWritePath(sysPath) {
+		t.Fatalf("full_access должен снимать защиту %s", sysPath)
+	}
+	if !isProtectedWritePath(rootPath) {
+		t.Fatal("корень диска остаётся закрытым и при full_access")
+	}
+}
+
 // --- конверт и политика ---
 
 func TestParseToolEnvelope(t *testing.T) {

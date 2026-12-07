@@ -9,6 +9,7 @@ set "FF_BAT=%USB_DRIVE%bin\ff-portable.bat"
 set "CHECK_BAT=%USB_DRIVE%bin\check-ollama.bat"
 set "FAST_BAT=%USB_DRIVE%bin\agent-fast.bat"
 set "FASTTEST_BAT=%USB_DRIVE%scripts\field-test-fastagent.bat"
+set "REMOTE_BAT=%USB_DRIVE%bin\agent-remote.bat"
 set "REPORTS_DIR=%USB_DRIVE%Data\reports"
 set "LOGS_DIR=%USB_DRIVE%Data\logs"
 
@@ -24,9 +25,10 @@ echo  [4] Открыть папку с Логами (Data/logs)
 echo  [5] Проверить связь с Ollama gpu2 (Локальная модель)
 echo  [6] Чат с агентом (обычный или по кейсу - проверенные действия)
 echo  [7] Полевой тест FastAgent (L0/L1/L2, отчет для отправки)
+echo  [8] Удалённая диагностика (гость сам открывает сессию для оператора)
 echo  [0] Выход
 echo ===================================================
-set /p CHOICE="Выберите действие (0-7): "
+set /p CHOICE="Выберите действие (0-8): "
 
 if "%CHOICE%"=="1" goto RUN_AGENT
 if "%CHOICE%"=="2" goto RUN_FIREFOX
@@ -35,6 +37,7 @@ if "%CHOICE%"=="4" goto OPEN_LOGS
 if "%CHOICE%"=="5" goto CHECK_OLLAMA
 if "%CHOICE%"=="6" goto RUN_FAST
 if "%CHOICE%"=="7" goto RUN_FASTTEST
+if "%CHOICE%"=="8" goto RUN_REMOTE
 if "%CHOICE%"=="0" exit
 goto MENU
 
@@ -52,6 +55,16 @@ pause
 goto MENU
 :FASTTEST_RUN
 call "%FASTTEST_BAT%"
+goto MENU
+
+:RUN_REMOTE
+cls
+if exist "%REMOTE_BAT%" goto REMOTE_RUN
+echo [ERROR] Не найден %REMOTE_BAT%
+pause
+goto MENU
+:REMOTE_RUN
+call "%REMOTE_BAT%"
 goto MENU
 
 :RUN_FAST

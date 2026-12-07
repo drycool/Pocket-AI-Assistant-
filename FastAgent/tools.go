@@ -707,15 +707,29 @@ func isSecretPath(abs string) bool {
 	return false
 }
 
+// fullAccessEnabled — клиент дал явное согласие на полный доступ к системному
+// диску (ключ full_access в конфиге гостя). Включается только локальным
+// конфигом машины: ни оператор, ни брокер этим флагом управлять не могут.
+// Что снимает: запрет записи в системные каталоги и потолок L2 удалённой
+// сессии (см. linkLevel). Чего не снимает: защиту корня диска — «полный
+// доступ» не означает запись в таблицу разделов.
+var fullAccessEnabled bool
+
 // isProtectedWritePath — куда писать нельзя никогда, даже на L2 с
 // подтверждением. Чтение этих мест разрешено (диагностика), запись — нет.
 func isProtectedWritePath(abs string) bool {
 	low := strings.ToLower(filepath.ToSlash(abs))
+	root := "/"
 	if runtime.GOOS == "windows" {
-		vol := strings.ToLower(filepath.VolumeName(abs))
-		if strings.TrimRight(low, "/") == strings.TrimRight(strings.ToLower(vol), "\\") {
-			return true // корень диска
-		}
+		root = strings.ToLower(filepath.VolumeName(abs))
+	}
+	if strings.TrimRight(low, "/\\") == strings.TrimRight(root, "/\\") {
+		return true // корень диска закрыт всегда, и при full_access тоже
+	}
+	if fullAccessEnabled {
+		return false
+	}
+	if runtime.GOOS == "windows" {
 		for _, root := range []string{"c:/windows", "c:/program files", "c:/programdata",
 			"c:/$recycle.bin", "c:/system volume information"} {
 			if low == root || strings.HasPrefix(low, root+"/") {
@@ -723,9 +737,6 @@ func isProtectedWritePath(abs string) bool {
 			}
 		}
 		return false
-	}
-	if low == "/" {
-		return true
 	}
 	for _, root := range []string{"/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64",
 		"/boot", "/sys", "/proc", "/dev", "/var/lib"} {

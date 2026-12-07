@@ -824,3 +824,202 @@ func TestRemoteTicketFileWritesPE(t *testing.T) {
 		t.Fatal("содержимое билета не совпало с exe")
 	}
 }
+
+// ---------------------------------------------------------------------------
+// Гость открывает сессию сам: без кода в имени файла и без переноса ссылки
+// ---------------------------------------------------------------------------
+
+func TestGuestOpensSessionItself(t *testing.T) {
+	_, srv := newTestBroker(t, "s3cret", "")
+	t.Cleanup(srv.CloseClientConnections)
+
+	code, guest, err := linkOpen(srv.URL)
+	if err != nil {
+		t.Fatalf("гость не открыл сессию: %v", err)
+	}
+	if !validRemoteCode(code) || guest == "" {
+		t.Fatalf("неполная сессия: code=%q guest=%q", code, guest)
+	}
+
+	st, err := remoteSessionStatus(srv.URL, "s3cret", code)
+	if err != nil {
+		t.Fatalf("статус: %v", err)
+	}
+	// Гость уже пара: оператор подключается сразу, а не ждёт события paired.
+	if !st.Paired || st.GuestToken == "" {
+		t.Fatalf("сессия гостя не готова к подключению: %+v", st)
+	}
+	if want := remoteDeriveKey(code, guest); !bytes.Equal(want, remoteDeriveKey(code, st.GuestToken)) {
+		t.Fatal("ключ по guest-токену из статуса не совпал с ключом гостя")
+	}
+}
+
+func TestGuestSessionListNeedsSecret(t *testing.T) {
+	_, srv := newTestBroker(t, "s3cret", "")
+	t.Cleanup(srv.CloseClientConnections)
+	if _, _, err := linkOpen(srv.URL); err != nil {
+		t.Fatalf("гость не открыл сессию: %v", err)
+	}
+
+	resp, err := http.Get(srv.URL + "/fa/list")
+	if err != nil {
+		t.Fatalf("список без секрета: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("список без секрета: HTTP %d, ждали 403", resp.StatusCode)
+	}
+
+	// С секретом — одна живая сессия, и гость опознан по имени машины.
+	code := remotePickGuest(srv.URL, "s3cret")
+	if !validRemoteCode(code) {
+		t.Fatalf("список не вернул сессию: %q", code)
+	}
+}
+
+// Публичный адрес брокера часто называют с /fa (Funnel --set-path /fa), а на
+// LAN это просто страница. Гость не должен падать в 404: один резервный
+// вариант без суффикса. Живой случай 20.11.2026: в билете стоял /fa, гость
+// получил «HTTP 404: 404 page not found».
+func TestGuestOpenToleratesPublicFaSuffix(t *testing.T) {
+	_, srv := newTestBroker(t, "", "")
+	t.Cleanup(srv.CloseClientConnections)
+
+	used, code, guest, err := linkOpenAt(srv.URL + "/fa")
+	if err != nil {
+		t.Fatalf("гость с адресом /fa не открыл сессию: %v", err)
+	}
+	if used != srv.URL {
+		t.Fatalf("гость остался на адресе %q, а отвечает %q", used, srv.URL)
+	}
+	if !validRemoteCode(code) || guest == "" {
+		t.Fatalf("неполная сессия: code=%q guest=%q", code, guest)
+	}
+	// Дальше цикл гостя ходит именно по used: poll должен отвечать, а не 404.
+	if _, err := linkPoll(srv.URL, guest); err != nil {
+		t.Fatalf("гость не удержал связь после открытия сессии: %v", err)
+	}
+}
+
+func TestGuestSessionsCapped(t *testing.T) {
+	_, srv := newTestBroker(t, "", "")
+	t.Cleanup(srv.CloseClientConnections)
+	for i := 0; i < remoteMaxGuestSessions; i++ {
+		if _, _, err := linkOpen(srv.URL); err != nil {
+			t.Fatalf("сессия %d: %v", i, err)
+		}
+	}
+	// Открытая ручка не должна позволять забивать память без предела.
+	if _, _, err := linkOpen(srv.URL); err == nil {
+		t.Fatal("предел гостевых сессий не сработал")
+	}
+}
+
+func TestBrokerServesStableAgentExe(t *testing.T) {
+	dir := t.TempDir()
+	pe := filepath.Join(dir, "fastagent.exe")
+	body := []byte("MZ\x90\x00 stable-body")
+	if err := os.WriteFile(pe, body, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, srv := newTestBroker(t, "", pe)
+	t.Cleanup(srv.CloseClientConnections)
+
+	// Устойчивое имя и устойчивый адрес: именно этот URL живёт на флешке.
+	resp, err := http.Get(srv.URL + "/fa/agent.exe")
+	if err != nil {
+		t.Fatalf("agent.exe: %v", err)
+	}
+	defer resp.Body.Close()
+	got, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusOK || !bytes.Equal(got, body) {
+		t.Fatalf("agent.exe: HTTP %d, %d байт (ждали 200 и %d)", resp.StatusCode, len(got), len(body))
+	}
+	if cd := resp.Header.Get("Content-Disposition"); !strings.Contains(cd, "fastagent.exe") {
+		t.Fatalf("имя файла не fastagent.exe: %q", cd)
+	}
+}
+
+func TestOperatorAttachesByCode(t *testing.T) {
+	_, srv := newTestBroker(t, "s3cret", "")
+	t.Cleanup(srv.CloseClientConnections)
+	code, guest, err := linkOpen(srv.URL)
+	if err != nil {
+		t.Fatalf("гость не открыл сессию: %v", err)
+	}
+	// Гость назвал код — оператор подключается по нему, без билета и AnyDesk.
+	key, ok := remoteAttach(srv.URL, "s3cret", code, nil)
+	if !ok {
+		t.Fatal("оператор не подключился по коду")
+	}
+	if !bytes.Equal(key, remoteDeriveKey(code, guest)) {
+		t.Fatal("ключ оператора не совпал с ключом гостя")
+	}
+}
+
+// Ловушка живой настройки 19.11.2026: Funnel смонтирован с --set-path /fa и
+// СРЕЗАЕТ префикс, поэтому адрес брокера обязан содержать /fa. Уберёшь его —
+// все ручки ответят 404.
+func TestRemoteNormalizeBase(t *testing.T) {
+	cases := map[string]string{
+		"https://pi5.tail823290.ts.net/fa":  "https://pi5.tail823290.ts.net/fa",
+		"https://pi5.tail823290.ts.net/fa/": "https://pi5.tail823290.ts.net/fa",
+		"https://pi5.tail823290.ts.net":     "https://pi5.tail823290.ts.net",
+		"  http://127.0.0.1:8866  ":         "http://127.0.0.1:8866",
+	}
+	for in, want := range cases {
+		if got := remoteNormalizeBase(in); got != want {
+			t.Errorf("%q -> %q, ждали %q", in, got, want)
+		}
+	}
+}
+
+// Funnel с --set-path /fa срезает префикс: публичный /fa/list приходит на
+// брокер как /list. Обёртка восстанавливает /fa, поэтому работают оба вида.
+func TestBrokerAcceptsStrippedPath(t *testing.T) {
+	dir := t.TempDir()
+	pe := filepath.Join(dir, "fastagent.exe")
+	if err := os.WriteFile(pe, []byte("MZ\x90\x00 stable-body"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, srv := newTestBroker(t, "s3cret", pe)
+	t.Cleanup(srv.CloseClientConnections)
+
+	for _, p := range []string{"/list", "/fa/list"} {
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+p, nil)
+		req.Header.Set("Authorization", "Bearer s3cret")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s: %v", p, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s: HTTP %d, ждали 200", p, resp.StatusCode)
+		}
+	}
+	for _, p := range []string{"/agent.exe", "/fa/agent.exe"} {
+		resp, err := http.Get(srv.URL + p)
+		if err != nil {
+			t.Fatalf("%s: %v", p, err)
+		}
+		got, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || len(got) == 0 {
+			t.Fatalf("%s: HTTP %d, %d байт", p, resp.StatusCode, len(got))
+		}
+	}
+}
+
+func TestLinkLevel(t *testing.T) {
+	fullAccessEnabled = false
+	for _, base := range []int{L0Chat, L1Read, L2Fix, L3Admin} {
+		if got := linkLevel(base); got != L2Fix {
+			t.Fatalf("без full_access linkLevel(%d) = L%d, ожидался L2", base, got)
+		}
+	}
+	fullAccessEnabled = true
+	defer func() { fullAccessEnabled = false }()
+	if got := linkLevel(L2Fix); got != L3Admin {
+		t.Fatalf("с full_access linkLevel = L%d, ожидался L3", got)
+	}
+}

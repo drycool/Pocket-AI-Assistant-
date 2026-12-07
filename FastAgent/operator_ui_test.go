@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -57,9 +58,20 @@ func TestScenarioChoiceListsSectionsAndSwitches(t *testing.T) {
 		t.Fatalf("отмена не должна менять сценарий: %+v", st.sc)
 	}
 
-	// Выбор первого кейса раздела «МЕДОК»: сценарий меняется, итоги сбрасываются.
+	// Выбор конкретного кейса «МЕДОК»: индекс берём из каталога, а не пишем
+	// цифру руками — иначе новый раздел (clients/, …) ломает тест.
+	target := 0
+	for i, e := range scenarioCatalog() {
+		if e.Name == "medoc/imap-ukrnet" {
+			target = i + 1
+			break
+		}
+	}
+	if target == 0 {
+		t.Fatal("в каталоге нет medoc/imap-ukrnet")
+	}
 	st = &opState{
-		reader:    bufio.NewReader(strings.NewReader("1\n")),
+		reader:    bufio.NewReader(strings.NewReader(strconv.Itoa(target) + "\n")),
 		sc:        &scenario{Name: "old", Title: "Старый"},
 		results:   []checkResult{{ID: "a", OK: false}},
 		fixesDone: []string{"f"},

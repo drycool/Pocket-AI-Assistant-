@@ -11,7 +11,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
@@ -56,39 +55,69 @@ func validRemoteCode(code string) bool {
 // runLink — цикл гостя. Работает до Ctrl+C, закрытия сессии или потери сети
 // (в последнем случае — с нарастающей паузой, а не молчаливым выходом).
 func runLink(cfg Config, brokerURL string) int {
-	code := remoteCodeFromExe(os.Args[0])
-	if code == "" {
-		fmt.Print("Код сессии (6 hex из имени файла fastagent-XXXXXX.exe): ")
-		line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-		code = strings.ToLower(strings.TrimSpace(line))
-	}
-	if !validRemoteCode(code) {
-		fmt.Printf("[ERROR] «%s» не похоже на код сессии (6 hex).\n", code)
-		return 2
-	}
-	base := strings.TrimRight(firstNonEmpty(brokerURL, cfg.Remote.BrokerURL, "https://pi5.tail823290.ts.net/fa"), "/")
+	base := remoteNormalizeBase(firstNonEmpty(brokerURL, cfg.Remote.BrokerURL, "https://pi5.tail823290.ts.net"))
 
-	guest, err := linkPair(base, code)
-	if err != nil {
-		fmt.Printf("[ERROR] пара не удалась: %v\n", err)
-		return 1
+	// Два пути к коду сессии:
+	//  1) код в имени файла (fastagent-a1b2c3.exe) — старый путь: сессию создал
+	//     оператор, а билет перенёс её код;
+	//  2) имени с кодом нет (fastagent.exe) — сессию открывает сам гость, а код
+	//     показывает на экране. Тогда ни ссылку, ни код переносить не надо:
+	//     оператор берёт сессию списком или вводит 6 видимых символов.
+	code := remoteCodeFromExe(os.Args[0])
+	selfMade := !validRemoteCode(code)
+	var guest string
+	var err error
+	if selfMade {
+		base, code, guest, err = linkOpenAt(base)
+		if err != nil {
+			fmt.Printf("[ERROR] открыть сессию не удалось: %v\n", err)
+			fmt.Println("        Нужен интернет и доступ к брокеру:", base)
+			fmt.Println("        Повторите запуск: fastagent.exe -link")
+			return 1
+		}
+		if path, werr := writeGuestCode(code); werr == nil {
+			fmt.Printf("  Код записан в файл: %s\n", path)
+		}
+		printGuestCode(code)
+	} else {
+		guest, err = linkPair(base, code)
+		// Тот же случай, что и у linkOpenAt: билет с публичным суффиксом /fa.
+		if err != nil && strings.HasSuffix(base, "/fa") {
+			if g, e := linkPair(strings.TrimSuffix(base, "/fa"), code); e == nil {
+				base, guest, err = strings.TrimSuffix(base, "/fa"), g, nil
+			}
+		}
+		if err != nil {
+			fmt.Printf("[ERROR] пара не удалась: %v\n", err)
+			return 1
+		}
 	}
 	key := remoteDeriveKey(code, guest)
-	// R2: удалённо — не выше L2. Ниже L2 поднимаем: иначе «починка» недоступна
-	// вовсе; выше L2 не поднимаем никогда (L3 остаётся физическому присутствию).
-	if currentLevel < L2Fix {
-		currentLevel = L2Fix
+	// R2: удалённо — не выше L2 (L3 остаётся физическому присутствию), кроме
+	// одного случая: в конфиге гостя стоит full_access, то есть владелец машины
+	// дал явное согласие на полный доступ. Тогда сессия остаётся на L3, а
+	// опасные команды по-прежнему требуют подтверждения оператора.
+	newLevel := linkLevel(currentLevel)
+	switch {
+	case newLevel > currentLevel:
 		fmt.Println("[i] Удалённый режим: уровень поднят до L2 (каждое изменение — только с y/n оператора).")
-	} else if currentLevel > L2Fix {
-		currentLevel = L2Fix
+	case fullAccessEnabled:
+		fmt.Println("[!] full_access: удалённая сессия на L3 — согласие владельца записано в конфиге.")
+	case newLevel < currentLevel:
 		fmt.Println("[i] Удалённый режим: уровень L2 — L3 удалённо не разрешён.")
 	}
+	currentLevel = newLevel
 	fmt.Println("===================================================")
 	fmt.Println("  FASTAGENT — диагностика компьютера")
 	fmt.Println("===================================================")
-	fmt.Println("  [OK] Связь с оператором установлена.")
-	fmt.Println("  Оператор видит этот компьютер. Чтение — без вопросов,")
-	fmt.Println("  изменения — только после его подтверждения.")
+	if selfMade {
+		fmt.Println("  [!] Жду оператора: сессия открыта, но он ещё не подключился.")
+		fmt.Println("  Скажите ему код с экрана (6 символов) — и он подключится.")
+	} else {
+		fmt.Println("  [OK] Связь с оператором установлена.")
+		fmt.Println("  Оператор видит этот компьютер. Чтение — без вопросов,")
+		fmt.Println("  изменения — только после его подтверждения.")
+	}
 	fmt.Println("  Это окно не закрывайте: в конце оно попрощается само.")
 	fmt.Printf("  Сессия: %s\n", code)
 	logRemoteAction("link-start", VReadOnly, true, "code="+code)
@@ -160,6 +189,19 @@ type execOutcome struct {
 	total  int64
 	eof    bool
 	sha    string
+}
+
+// linkLevel — на каком уровне гость отдаёт удалённую сессию.
+// R2: по умолчанию L2 (изменения — только с подтверждением оператора), L3
+// остаётся физическому присутствию. Единственное исключение — full_access в
+// конфиге гостя: владелец машины дал явное согласие на полный доступ, и сессия
+// остаётся на L3. Флаг читается только из локального конфига, поэтому оператор
+// не может включить его удалённо.
+func linkLevel(base int) int {
+	if fullAccessEnabled {
+		return L3Admin
+	}
+	return L2Fix
 }
 
 // remoteExec — исполнение команды НА ГОСТЕ. Политика проверяется здесь, а не
@@ -608,10 +650,104 @@ func linkJournal(args map[string]any) (string, int) {
 	return b.String(), 0
 }
 
+// linkOpenAt — гость открывает сессию сам и возвращает адрес, который
+// РЕАЛЬНО ответил. Публичный адрес брокера часто называют с суффиксом /fa
+// (Funnel --set-path /fa его срезает, а на LAN это просто адрес страницы).
+// Пути ниже сами содержат /fa, поэтому для прямого брокера суффикс даёт
+// /fa/fa/open -> 404. Перебор двух вариантов, а не угадывание: возвращённый
+// адрес дальше используется для pair/poll/result, иначе цикл гостя уходит в
+// «связь прервалась».
+func linkOpenAt(base string) (used, code, guest string, err error) {
+	name, host, user := guestIdentity()
+	body, _ := json.Marshal(map[string]string{"name": name, "host": host, "user": user})
+	type openResp struct {
+		Code       string `json:"code"`
+		GuestToken string `json:"guest_token"`
+		Error      string `json:"error"`
+	}
+	candidates := []string{base}
+	if strings.HasSuffix(base, "/fa") {
+		candidates = append(candidates, strings.TrimSuffix(base, "/fa"))
+	}
+	var firstErr error
+	for _, b := range candidates {
+		var out openResp
+		perr := remoteJSON(http.MethodPost, b+"/fa/open", "", body, &out)
+		if perr != nil {
+			if firstErr == nil {
+				firstErr = perr
+			}
+			continue
+		}
+		if !validRemoteCode(out.Code) || out.GuestToken == "" {
+			return b, "", "", fmt.Errorf("брокер вернул неполную сессию (code=%q): %s", out.Code, out.Error)
+		}
+		return b, out.Code, out.GuestToken, nil
+	}
+	return base, "", "", firstErr
+}
+
+// linkOpen — гость открывает сессию сам. Ни кода, ни ссылки: брокер выдаёт
+// код и guest-токен, гость показывает код человеку за экраном.
+func linkOpen(base string) (code, guest string, err error) {
+	_, code, guest, err = linkOpenAt(base)
+	return code, guest, err
+}
+
+// guestIdentity — «кто это» для списка оператора. Имя машины важнее имени
+// пользователя: на выезде машин с одинаковым «Виктор» сколько угодно.
+func guestIdentity() (name, host, user string) {
+	host, _ = os.Hostname()
+	user = firstNonEmpty(os.Getenv("USERNAME"), os.Getenv("USER"), os.Getenv("LOGNAME"))
+	if host == "" {
+		host = "unknown"
+	}
+	name = host
+	if user != "" {
+		name = host + " / " + user
+	}
+	return name, host, user
+}
+
+// guestCodeFile — файл с кодом рядом с программой (на флешке — в её корне):
+// человек за экраном может не успеть прочитать код, а оператору он нужен.
+func guestCodeFile() string {
+	if exe, err := os.Executable(); err == nil {
+		return filepath.Join(filepath.Dir(exe), "fastagent-code.txt")
+	}
+	if wd, err := os.Getwd(); err == nil {
+		return filepath.Join(wd, "fastagent-code.txt")
+	}
+	return filepath.Join(os.TempDir(), "fastagent-code.txt")
+}
+
+// writeGuestCode пишет код рядом с программой. Ошибка не смертельна: код
+// всё равно на экране, поэтому вызывающий её только сообщает.
+func writeGuestCode(code string) (string, error) {
+	path := guestCodeFile()
+	_, host, user := guestIdentity()
+	when := time.Now().Format("2006-01-02 15:04:05")
+	text := fmt.Sprintf("КОД СЕССИИ: %s\nмашина: %s\nпользователь: %s\nначало: %s\n\nОператор: fastagent -remote %s\n", code, host, user, when, code)
+	return path, os.WriteFile(path, []byte(text), 0o644)
+}
+
+// printGuestCode — код крупно и отдельно: его читают с экрана через AnyDesk
+// или диктуют по телефону, поэтому он не должен тонуть в рамке.
+func printGuestCode(code string) {
+	fmt.Println()
+	fmt.Println("  ============================================")
+	fmt.Printf("     КОД ДЛЯ ОПЕРАТОРА:  %s\n", strings.ToUpper(code))
+	fmt.Println("  ============================================")
+	fmt.Println("     Продиктуйте эти 6 символов оператору.")
+	fmt.Println("     Он подключится сам — больше ничего не нужно.")
+	fmt.Println()
+}
+
 // ---------------------------------------------------------------------------
 // HTTP-клиент гостя
 // ---------------------------------------------------------------------------
 
+// linkPair вызывается, когда код известен: сессию создал оператор.
 func linkPair(base, code string) (string, error) {
 	body, _ := json.Marshal(map[string]string{"code": code})
 	var out struct {

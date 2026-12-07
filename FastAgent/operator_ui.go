@@ -77,7 +77,7 @@ func runOperatorUI(cfg Config, base, secret, code string, key []byte, events <-c
 
 	fmt.Println()
 	fmt.Println("===========================================================")
-	fmt.Printf("  СЕССИЯ %s · уровень L2 (удалённо)\n", code)
+	fmt.Printf("  СЕССИЯ %s · удалённый режим (уровень задаёт конфиг гостя)\n", code)
 	if st.sc != nil {
 		fmt.Printf("  Регламент: %s / %s (проверок %d, починок %d)\n",
 			st.sc.SectionTitle, st.sc.Title, len(st.sc.Checks), len(st.sc.Fixes))

@@ -1,0 +1,434 @@
+{
+  "name": "hp655-win10-ltsc",
+  "title": "HP 655: Windows 10 LTSC на SSD (оптимизированная)",
+  "section": "clients",
+  "section_title": "Клиенты",
+  "checks": [
+    {
+      "id": "os",
+      "title": "Редакция и сборка Windows",
+      "priority": 1,
+      "timeout_sec": 60,
+      "commands": [
+        "reg query \"HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\""
+      ],
+      "rules": [
+        {
+          "regex": "EnterpriseS",
+          "problem_if": "absent",
+          "message": "EditionID не EnterpriseS: установлена не LTSC — проверить образ",
+          "ok_message": "редакция LTSC"
+        },
+        {
+          "regex": "CurrentBuildNumber\\s+REG_SZ\\s+(17763|19044)",
+          "problem_if": "absent",
+          "message": "сборка не 17763 (LTSC 2019) и не 19044 (LTSC 2021) — проверить, какой образ ставили",
+          "ok_message": "сборка LTSC (17763/19044)"
+        }
+      ]
+    },
+    {
+      "id": "ram_free",
+      "title": "Свободная память (8 ГБ ОЗУ)",
+      "priority": 2,
+      "timeout_sec": 60,
+      "commands": [
+        "powershell -NoProfile -Command \"Get-CimInstance Win32_OperatingSystem | ForEach-Object { $f=[math]::Round($_.FreePhysicalMemory/1KB); $t=[math]::Round($_.TotalVisibleMemorySize/1KB); if ($f -lt 1024) { 'LOW RAM: ' + $f + ' MB из ' + $t } else { 'RAM OK: ' + $f + ' MB из ' + $t } }\""
+      ],
+      "rules": [
+        {
+          "regex": "LOW RAM: ",
+          "problem_if": "found",
+          "message": "свободной памяти меньше 1 ГБ из 8: проверить автозагрузку и фоновые процессы — при 8 ГБ такого быть не должно",
+          "ok_message": "запас памяти в норме"
+        }
+      ]
+    },
+    {
+      "id": "disk_ssd",
+      "title": "SSD: тип, размер, состояние",
+      "priority": 1,
+      "timeout_sec": 90,
+      "commands": [
+        "powershell -NoProfile -Command \"Get-PhysicalDisk | ForEach-Object { 'DISK: ' + $_.FriendlyName + ' | ' + $_.MediaType + ' | ' + [math]::Round($_.Size/1GB) + ' GB | ' + $_.HealthStatus }\""
+      ],
+      "rules": [
+        {
+          "regex": "SSD",
+          "problem_if": "absent",
+          "message": "Windows не определил SSD (MediaType не SSD): проверить, что диск действительно SSD и в BIOS включён AHCI",
+          "ok_message": "SSD определён"
+        },
+        {
+          "regex": "(?i)Unhealthy|Warning",
+          "problem_if": "found",
+          "message": "диск сообщает состояние, отличное от Healthy ({n}): посмотреть SMART через wmic diskdrive get status"
+        }
+      ]
+    },
+    {
+      "id": "trim",
+      "title": "TRIM включён (обязательно для SSD)",
+      "priority": 2,
+      "timeout_sec": 60,
+      "commands": [
+        "powershell -NoProfile -Command \"Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\FileSystem' | Select-Object DisableDeleteNotify\""
+      ],
+      "rules": [
+        {
+          "regex": "DisableDeleteNotify\\s*:\\s*1",
+          "problem_if": "found",
+          "message": "TRIM выключен: SSD изнашивается быстрее — включить (defrag C: /L в починках)",
+          "ok_message": "TRIM включён"
+        }
+      ]
+    },
+    {
+      "id": "space",
+      "title": "Свободное место на дисках",
+      "priority": 2,
+      "timeout_sec": 60,
+      "commands": [
+        "powershell -NoProfile -Command \"Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' | Where-Object { $_.Size -gt 0 -and $_.FreeSpace / $_.Size -lt 0.1 } | ForEach-Object { 'LOW SPACE: ' + $_.DeviceID + ' ' + [math]::Round($_.FreeSpace/1GB,1) + ' из ' + [math]::Round($_.Size/1GB,1) + ' ГБ' }\""
+      ],
+      "rules": [
+        {
+          "regex": "LOW SPACE: ",
+          "problem_if": "found",
+          "message": "на диске меньше 10 % свободного места: {n} — почистить обновления и временные файлы",
+          "ok_message": "запаса на дисках достаточно"
+        }
+      ]
+    },
+    {
+      "id": "boot",
+      "title": "Последняя загрузка (время)",
+      "priority": 3,
+      "timeout_sec": 60,
+      "commands": [
+        "powershell -NoProfile -Command \"Get-CimInstance Win32_OperatingSystem | ForEach-Object { 'BOOT: ' + $_.LastBootUpTime.ToString('yyyy-MM-dd HH:mm') }\""
+      ],
+      "rules": []
+    },
+    {
+      "id": "errors_system",
+      "title": "Критические ошибки в журнале System",
+      "priority": 1,
+      "timeout_sec": 120,
+      "commands": [
+        "powershell -NoProfile -Command \"Get-WinEvent -FilterHashtable @{LogName='System'; Level=1,2} -MaxEvents 40 -ErrorAction SilentlyContinue | ForEach-Object { 'ERR: ' + $_.TimeCreated.ToString('MM-dd HH:mm') + ' id=' + $_.Id + ' ' + $_.ProviderName }\""
+      ],
+      "rules": [
+        {
+          "regex": "(?m)^ERR: ",
+          "problem_if": "found",
+          "message": "критических ошибок в System: {n}",
+          "ok_message": "критических ошибок в System нет"
+        }
+      ]
+    },
+    {
+      "id": "errors_app",
+      "title": "Критические ошибки в журнале Application",
+      "priority": 1,
+      "timeout_sec": 120,
+      "commands": [
+        "powershell -NoProfile -Command \"Get-WinEvent -FilterHashtable @{LogName='Application'; Level=1,2} -MaxEvents 40 -ErrorAction SilentlyContinue | ForEach-Object { 'ERR: ' + $_.TimeCreated.ToString('MM-dd HH:mm') + ' id=' + $_.Id + ' ' + $_.ProviderName }\""
+      ],
+      "rules": [
+        {
+          "regex": "(?m)^ERR: ",
+          "problem_if": "found",
+          "message": "критических ошибок в Application: {n}",
+          "ok_message": "критических ошибок в Application нет"
+        }
+      ]
+    },
+    {
+      "id": "dumps",
+      "title": "Отчёты о сбоях и дампы",
+      "priority": 2,
+      "timeout_sec": 90,
+      "ignore_exit": true,
+      "commands": [
+        "powershell -NoProfile -Command \"Get-ChildItem 'C:\\ProgramData\\Microsoft\\Windows\\WER\\ReportArchive' -Directory -ErrorAction SilentlyContinue | Select-Object -First 20 | ForEach-Object { 'CRASH: ' + $_.Name }; Get-ChildItem 'C:\\Windows\\Minidump' -File -Filter *.dmp -ErrorAction SilentlyContinue | ForEach-Object { 'DUMP: ' + $_.Name }\""
+      ],
+      "rules": [
+        {
+          "regex": "(?m)^CRASH: ",
+          "problem_if": "found",
+          "message": "отчётов о сбоях WER: {n} — посмотреть, какой процесс падает чаще",
+          "ok_message": "отчётов о сбоях WER нет"
+        },
+        {
+          "regex": "(?m)^DUMP: ",
+          "problem_if": "found",
+          "message": "дампов сбоев: {n}"
+        }
+      ]
+    },
+    {
+      "id": "drivers",
+      "title": "Устройства с ошибкой драйвера",
+      "priority": 2,
+      "timeout_sec": 120,
+      "commands": [
+        "powershell -NoProfile -Command \"Get-CimInstance Win32_PnPEntity | Where-Object { $_.ConfigManagerErrorCode -ne 0 } | ForEach-Object { 'BAD DRV: ' + $_.Name + ' code=' + $_.ConfigManagerErrorCode }\""
+      ],
+      "rules": [
+        {
+          "regex": "(?m)^BAD DRV: ",
+          "problem_if": "found",
+          "message": "устройств с ошибкой драйвера: {n} — на Win10 LTSC драйверы HP 655 ставить с сайта HP или через Центр обновления",
+          "ok_message": "устройств с ошибкой драйвера нет"
+        }
+      ]
+    },
+    {
+      "id": "activation",
+      "title": "Активация Windows",
+      "priority": 1,
+      "timeout_sec": 60,
+      "commands": [
+        "powershell -NoProfile -Command \"Get-CimInstance SoftwareLicensingProduct | Where-Object { $_.LicenseStatus -eq 1 -and $_.PartialProductKey } | ForEach-Object { 'LIC: ' + $_.Name }\""
+      ],
+      "rules": [
+        {
+          "regex": "LIC: ",
+          "problem_if": "absent",
+          "message": "Windows не активирована: ввести ключ LTSC (slmgr /ipk …) или проверить KMS",
+          "ok_message": "Windows активирована"
+        }
+      ]
+    },
+    {
+      "id": "agent_rights",
+      "title": "Права агента (администратор)",
+      "priority": 1,
+      "timeout_sec": 60,
+      "commands": [
+        "whoami /groups"
+      ],
+      "rules": [
+        {
+          "regex": "S-1-16-12288",
+          "problem_if": "absent",
+          "message": "агент запущен без прав администратора: dism/sfc/chkdsk/дефраг вернут код 740 — перезапустить exe от администратора",
+          "ok_message": "агент с правами администратора (high integrity)"
+        }
+      ],
+      "hint": "если строки S-1-16-12288 нет — правый клик по exe и «Запуск от имени администратора»."
+    },
+    {
+      "id": "services",
+      "title": "Службы оптимизации: состояние",
+      "priority": 3,
+      "timeout_sec": 90,
+      "commands": [
+        "powershell -NoProfile -Command \"Get-Service SysMain,WSearch,DiagTrack,wuauserv -ErrorAction SilentlyContinue | ForEach-Object { 'SVC: ' + $_.Name + ' ' + $_.Status + '/' + $_.StartType }\""
+      ],
+      "rules": [
+        {
+          "regex": "SVC: SysMain Running",
+          "problem_if": "found",
+          "message": "SysMain работает: при 8 ГБ и SSD это уже не критично, но в клиентской оптимизации его выключали — уточнить, так ли задумано",
+          "ok_message": "SysMain остановлен (как в оптимизации)"
+        }
+      ]
+    },
+    {
+      "id": "startup",
+      "title": "Автозагрузка",
+      "priority": 3,
+      "timeout_sec": 90,
+      "commands": [
+        "reg query \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\"",
+        "powershell -NoProfile -Command \"Get-CimInstance Win32_StartupCommand | ForEach-Object { 'AUTOSTART: ' + $_.Name + ' = ' + $_.Command }\""
+      ],
+      "rules": [
+        {
+          "regex": "(?i)(\\\\\\\\Temp\\\\\\\\|mshta|wscript\\.exe|certutil[^\\n]*-url|powershell[^\\n]*-enc)",
+          "problem_if": "found",
+          "message": "подозрительных записей автозагрузки: {n}",
+          "ok_message": "подозрительных записей нет"
+        }
+      ]
+    },
+    {
+      "id": "share",
+      "title": "Общие ресурсы (SMB-шара)",
+      "priority": 2,
+      "timeout_sec": 60,
+      "commands": [
+        "net share"
+      ],
+      "rules": [],
+      "hint": "по памяти инфраструктуры на этом ноутбуке живёт SMB-шара — проверить, что она есть после переустановки."
+    },
+    {
+      "id": "printer",
+      "title": "Принтеры",
+      "priority": 2,
+      "timeout_sec": 60,
+      "commands": [
+        "wmic printer get name,shared,portname"
+      ],
+      "rules": [],
+      "hint": "HP-принтер стоял на этом ноутбуке; на Win10 LTSC драйвер ставится с сайта HP."
+    },
+    {
+      "id": "disk_scan",
+      "title": "Проверка файловой системы (chkdsk /scan)",
+      "priority": 3,
+      "timeout_sec": 300,
+      "commands": [
+        "chkdsk C: /scan"
+      ],
+      "rules": []
+    }
+  ],
+  "fixes": [
+    {
+      "id": "sfc",
+      "title": "Проверить целостность системы (sfc /scannow)",
+      "confirm": "Запустить sfc /scannow? Это 10–30 минут на этом железе.",
+      "needs_admin": true,
+      "commands": [
+        "sfc /scannow"
+      ]
+    },
+    {
+      "id": "dism",
+      "title": "Восстановить образ системы (DISM)",
+      "confirm": "Запустить DISM restorehealth? Нужны 1–2 ГБ свободного места и 10–30 минут.",
+      "needs_admin": true,
+      "commands": [
+        "dism /online /cleanup-image /restorehealth"
+      ]
+    },
+    {
+      "id": "chkdsk",
+      "title": "Проверить диск при следующей перезагрузке",
+      "confirm": "Запланировать chkdsk C: /f на перезагрузку? На старом диске это может занять до часа.",
+      "needs_admin": true,
+      "commands": [
+        "chkdsk C: /f"
+      ]
+    },
+    {
+      "id": "trim",
+      "title": "Включить TRIM / обслужить SSD (defrag C: /L)",
+      "confirm": "Выполнить retrim SSD?",
+      "needs_admin": true,
+      "commands": [
+        "defrag C: /L"
+      ],
+      "recheck": [
+        "trim"
+      ]
+    },
+    {
+      "id": "power",
+      "title": "Схема питания: высокая производительность",
+      "confirm": "Переключить схему питания на SCHEME_MIN?",
+      "needs_admin": true,
+      "commands": [
+        "powercfg /setactive SCHEME_MIN"
+      ]
+    },
+    {
+      "id": "hibernate",
+      "title": "Отключить гибернацию (освободит ~ размер ОЗУ)",
+      "confirm": "Отключить гибернацию (powercfg -h off)?",
+      "needs_admin": true,
+      "commands": [
+        "powercfg -h off"
+      ]
+    },
+    {
+      "id": "recycle",
+      "title": "Очистить корзину",
+      "confirm": "Очистить корзину на всех дисках?",
+      "needs_admin": true,
+      "commands": [
+        "clear-recyclebin -force"
+      ]
+    },
+    {
+      "id": "spooler",
+      "title": "Перезапустить службу печати",
+      "confirm": "Перезапустить Spooler?",
+      "needs_admin": true,
+      "commands": [
+        "restart-service spooler"
+      ]
+    },
+    {
+      "id": "dns",
+      "title": "Сбросить кэш DNS",
+      "confirm": "Выполнить ipconfig /flushdns?",
+      "needs_admin": false,
+      "commands": [
+        "ipconfig /flushdns"
+      ]
+    },
+    {
+      "id": "winsock",
+      "title": "Сбросить стек TCP/IP",
+      "confirm": "Выполнить netsh winsock reset? Потребуется перезагрузка.",
+      "needs_admin": true,
+      "commands": [
+        "netsh winsock reset"
+      ]
+    },
+    {
+      "id": "gpupdate",
+      "title": "Обновить групповые политики",
+      "confirm": "Выполнить gpupdate /force?",
+      "needs_admin": true,
+      "commands": [
+        "gpupdate /force"
+      ]
+    },
+    {
+      "id": "time",
+      "title": "Синхронизировать время",
+      "confirm": "Выполнить w32tm /resync?",
+      "needs_admin": true,
+      "commands": [
+        "w32tm /resync"
+      ]
+    }
+  ],
+  "practice": [
+    {
+      "title": "Машина: старое железо, новая Windows",
+      "text": "HP 655 Notebook PC, AMD E1-1200, ОЗУ 8 ГБ (апгрейд с 1,72 ГБ), SSD вместо TOSHIBA MK3276GSX. Windows 10 LTSC x64 (2019 — сборка 17763, или 2021 — 19044). Оптимизация уже установлена клиентом: SysMain/DiagTrack/Windows Search выключены, гибернация отключена, схема питания высокая. Эти проверки только фиксируют состояние — если что-то расходится, сначала спросить клиента, а не «возвращать как было»."
+    },
+    {
+      "when": [
+        "disk_ssd"
+      ],
+      "title": "SSD не определён",
+      "text": "Get-PhysicalDisk показывает MediaType=Unspecified/HDD — проверить, что в BIOS включён AHCI, что диск действительно SSD 2.5\" SATA, и что он подключён в SATA-порт, а не через USB-переходник. На HP 655 SATA работает в режиме AHCI по умолчанию."
+    },
+    {
+      "when": [
+        "ram_free"
+      ],
+      "title": "8 ГБ ОЗУ: что это меняет",
+      "text": "Апгрейд до 8 ГБ снял главное ограничение: браузер и фоновые приложения больше не упираются в 2 ГБ, файл подкачки почти не нужен. Что стоит проверить при 8 ГБ: (1) TotalVisibleMemorySize в отчёте — должен быть ~7,8 ГБ, если меньше, планка не встала или часть памяти съел встроенный видеоадаптер; (2) гибернация отключена — hiberfil.sys при 8 ГБ занимает много места на SSD; (3) файл подкачки можно оставить системным (не отключать) — при 8 ГБ он редко используется; (4) SysMain теперь не критичен, но клиент его выключал — не включать самовольно. Старые советы про «2–3 вкладки — предел» больше не действуют."
+    },
+    {
+      "when": [
+        "agent_rights"
+      ],
+      "title": "Агент без администратора",
+      "text": "Полный доступ к системному диску клиент дал явно: агент должен идти на L3 (конфиг: access_level=3 и full_access=true). Без high integrity ядра политики всё равно откажут dism/sfc/chkdsk кодом 740 — это не настройка уровня, а токен процесса."
+    },
+    {
+      "title": "Полный доступ: что разрешено и чего не делаем",
+      "text": "Клиент дал согласие: на этой машине секретов нет, агент может писать в C:\\Windows, Program Files и ProgramData, удалять файлы и править реестр — на L3 с подтверждением оператора. Ключ модели в конфиге клиента всё равно не показываем и не пересылаем. Массовую чистку делаем не сценарием (его починки — только из белого списка L2), а отдельным батником от администратора."
+    }
+  ]
+}

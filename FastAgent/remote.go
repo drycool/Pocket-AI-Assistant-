@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -41,13 +42,25 @@ const (
 	remoteMaxDataB64    = remoteChunkSize*4/3 + 64 // base64 от одного куска
 	remoteMaxResultJSON = 1 << 20                  // JSON результата целиком
 	remoteMaxResults    = 256                      // сколько результатов держим в сессии
+
+	// Сколько сессий гость может открыть сам (ручка /fa/open не требует
+	// секрета: иначе с флешки не подняться). Открытая ручка — это память под
+	// очередь и канал событий, поэтому предел, а не «сколько попросят».
+	remoteMaxGuestSessions = 32
 )
 
 // Сроки — переменные, а не константы: тесты подменяют их короткими.
+//
+// Простой. Сеанс идёт с человеком: оператор задал вопрос, человек ушёл на
+// полчаса и вернулся. 15 минут тишины рвали связь посреди разговора, и гость
+// приходил с «связь прервалась» — лечится только перезапуском exe на его ПК
+// (19.11.2026, ровно так и вышло). Поэтому простой 2 часа, вся жизнь сеанса —
+// 8 часов: сеанс всё равно закрывается явно (`-remote close`) или по закрытию
+// окна у гостя, а не «по будильнику».
 var (
-	remoteMaxLifetime = 2 * time.Hour
-	remoteIdleTimeout = 15 * time.Minute
-	remotePairWindow  = 15 * time.Minute
+	remoteMaxLifetime = 8 * time.Hour
+	remoteIdleTimeout = 2 * time.Hour
+	remotePairWindow  = 2 * time.Hour
 )
 
 // RemoteConfig — блок "remote" в config.fast.json. Пусто = режим не настроен.
@@ -119,6 +132,18 @@ func remoteDeriveKey(code, guestToken string) []byte {
 	return mac.Sum(nil)
 }
 
+// remoteNormalizeBase — только хвостовые слэши, адрес не переписываем.
+//
+// ЛОВУШКА (проверено 19.11.2026): Funnel смонтирован как `--set-path /fa` и
+// СРЕЗАЕТ этот префикс перед проксированием. Поэтому адрес брокера обязан
+// включать /fa: https://pi5.tail823290.ts.net/fa → брокер видит /fa/<ручка>.
+// Уберёшь /fa из адреса — все ручки ответят 404 (/fa/status → 404,
+// /fa/fa/status → 200). Обратную сторону — приём срезанного пути — закрывает
+// обёртка в handler().
+func remoteNormalizeBase(u string) string {
+	return strings.TrimRight(strings.TrimSpace(u), "/")
+}
+
 // remoteCanonical — то, что подписывается. Разделитель "|" безопасен: id —
 // hex, kind — из фиксированного набора, ts — число, args — JSON.
 func remoteCanonical(id, kind string, args json.RawMessage, ts int64, approved bool) string {
@@ -163,12 +188,18 @@ type remoteSession struct {
 	guestToken string
 	paired     bool
 	closed     bool
-	created    time.Time
-	lastSeen   time.Time
-	attempts   int
-	queue      []remoteCmd
-	results    map[string]remoteResult
-	events     chan remoteEvent
+	// name/host/user — «кто это»: оператор опознаёт гостя, когда берёт сессию
+	// из списка, не зная кода (гость открыл её сам, см. handleOpen).
+	name      string
+	host      string
+	user      string
+	guestMade bool // сессию открыл гость, а не оператор: код никуда не передавался
+	created   time.Time
+	lastSeen  time.Time
+	attempts  int
+	queue     []remoteCmd
+	results   map[string]remoteResult
+	events    chan remoteEvent
 }
 
 func (s *remoteSession) expired(now time.Time) bool {
@@ -223,6 +254,8 @@ func newRemoteBroker(secret, ticket string) *remoteBroker {
 func (b *remoteBroker) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/fa/session", b.handleSession)
+	mux.HandleFunc("/fa/open", b.handleOpen)
+	mux.HandleFunc("/fa/list", b.handleList)
 	mux.HandleFunc("/fa/status", b.handleStatus)
 	mux.HandleFunc("/fa/pair", b.handlePair)
 	mux.HandleFunc("/fa/poll", b.handlePoll)
@@ -231,7 +264,23 @@ func (b *remoteBroker) handler() http.Handler {
 	mux.HandleFunc("/fa/events", b.handleEvents)
 	mux.HandleFunc("/fa/close", b.handleClose)
 	mux.HandleFunc("/fa/ticket/", b.handleTicket)
-	return mux
+	// Устойчивое имя и адрес: ссылку с кодом больше не надо переносить
+	// руками — флешка (или батник) тянет один и тот же /fa/agent.exe.
+	mux.HandleFunc("/fa/agent.exe", b.handleAgent)
+
+	// Funnel с --set-path /fa срезает префикс: публичный /fa/agent.exe приходит
+	// сюда как /agent.exe. Восстанавливаем префикс, чтобы ОДИН адрес работал в
+	// обоих видах — /fa/<ручка> и /fa/fa/<ручка>. Иначе на флешке пришлось бы
+	// писать двойной /fa/fa, а это ровно тот копипаст, который мы убираем.
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/fa/") || r.URL.Path == "/fa" {
+			mux.ServeHTTP(w, r)
+			return
+		}
+		r2 := r.Clone(r.Context())
+		r2.URL.Path = "/fa" + r.URL.Path
+		mux.ServeHTTP(w, r2)
+	})
 }
 
 // cleanup выкидывает просроченные сессии. Вызывается на каждом операторском
@@ -321,9 +370,29 @@ func (b *remoteBroker) handleSession(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "нужен секрет брокера"})
 		return
 	}
+	// Тело необязательно. Нужно оно ровно для одного случая: перезапуск
+	// брокера (или истечение сессии), когда гость на чужом ПК жив и продолжает
+	// поллинг со своим токеном. Тогда оператор восстанавливает ту же пару —
+	// код + guest-токен — и перезапускать exe на госте не надо.
+	var req struct {
+		Code       string `json:"code"`
+		GuestToken string `json:"guest_token"`
+	}
+	_ = decodeJSON(r, &req, 1<<12)
 	b.cleanup()
 	now := b.now()
 	code := b.newCode()
+	if c := strings.ToLower(strings.TrimSpace(req.Code)); c != "" {
+		if !validRemoteCode(c) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "код — 6 hex-символов"})
+			return
+		}
+		if b.find(c) != nil {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "сессия с таким кодом уже есть"})
+			return
+		}
+		code = c
+	}
 	s := &remoteSession{
 		code:     code,
 		opToken:  randHex(16),
@@ -331,6 +400,10 @@ func (b *remoteBroker) handleSession(w http.ResponseWriter, r *http.Request) {
 		lastSeen: now,
 		results:  make(map[string]remoteResult),
 		events:   make(chan remoteEvent, remoteEventsBuffer),
+	}
+	if tok := strings.TrimSpace(req.GuestToken); tok != "" {
+		s.guestToken = tok
+		s.paired = true
 	}
 	b.mu.Lock()
 	b.sessions[code] = s
@@ -356,7 +429,113 @@ func (b *remoteBroker) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"paired":  s.paired,
 		"closed":  s.closed,
 		"pending": len(s.queue),
+		"name":    s.name,
+		"host":    s.host,
+		"user":    s.user,
+		// guest_token отдаётся только оператору (authOperator выше): по нему
+		// выводится ключ подписи, поэтому гость, открывший сессию сам, больше
+		// никого не ждёт — оператор подключается сразу, а не по событию paired.
+		"guest_token": s.guestToken,
 	})
+}
+
+// handleOpen — гость открывает сессию САМ. Ручка без секрета: на гостевом ПК
+// нет ни конфига, ни кода, ни введённой ссылки — только exe. В ответ приходят
+// код (его гость показывает на экране и пишет рядом с exe) и guest-токен.
+//
+// Почему так, а не «оператор создаёт сессию и передаёт код»: передача кода —
+// это тот же копипаст, только короче. Здесь гость называет себя, а оператор
+// выбирает его из списка (-remote list) или вводит 6 символов, которые видит
+// на экране через AnyDesk.
+func (b *remoteBroker) handleOpen(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "только POST"})
+		return
+	}
+	var req struct {
+		Name string `json:"name"`
+		Host string `json:"host"`
+		User string `json:"user"`
+	}
+	_ = decodeJSON(r, &req, 1<<13) // тело необязательно: гость может молчать
+	b.cleanup()
+	if b.guestSessions() >= remoteMaxGuestSessions {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{
+			"error": "слишком много открытых гостевых сессий — подождите пару минут",
+		})
+		return
+	}
+	now := b.now()
+	code := b.newCode()
+	s := &remoteSession{
+		code:       code,
+		guestToken: randHex(16),
+		paired:     true, // пара уже есть: вторая сторона — оператор, он придёт по коду
+		guestMade:  true,
+		name:       clipRunes(req.Name, 40),
+		host:       clipRunes(req.Host, 40),
+		user:       clipRunes(req.User, 40),
+		created:    now,
+		lastSeen:   now,
+		results:    make(map[string]remoteResult),
+		events:     make(chan remoteEvent, remoteEventsBuffer),
+	}
+	b.mu.Lock()
+	b.sessions[code] = s
+	b.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]string{"code": code, "guest_token": s.guestToken})
+}
+
+// guestSessions — сколько гостевых сессий сейчас живо.
+func (b *remoteBroker) guestSessions() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n := 0
+	for _, s := range b.sessions {
+		s.mu.Lock()
+		if s.guestMade && !s.closed {
+			n++
+		}
+		s.mu.Unlock()
+	}
+	return n
+}
+
+// handleList — оператору: кто ждёт подключения. Список заменяет передачу кода:
+// гость назвал себя (имя машины/пользователь), оператор выбирает строку.
+func (b *remoteBroker) handleList(w http.ResponseWriter, r *http.Request) {
+	if !b.authOperator(r) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "нужен секрет брокера"})
+		return
+	}
+	b.cleanup()
+	type row struct {
+		Code      string `json:"code"`
+		Name      string `json:"name"`
+		Host      string `json:"host"`
+		User      string `json:"user"`
+		Paired    bool   `json:"paired"`
+		GuestMade bool   `json:"guest_made"`
+		AgeSec    int    `json:"age_sec"`
+	}
+	now := b.now()
+	rows := make([]row, 0, 8)
+	b.mu.Lock()
+	for _, s := range b.sessions {
+		s.mu.Lock()
+		if !s.closed {
+			rows = append(rows, row{
+				Code: s.code, Name: s.name, Host: s.host, User: s.user,
+				Paired: s.paired, GuestMade: s.guestMade,
+				AgeSec: int(now.Sub(s.created).Seconds()),
+			})
+		}
+		s.mu.Unlock()
+	}
+	b.mu.Unlock()
+	// Моложе — первыми: оператор только что попросил клиента запустить exe.
+	sort.Slice(rows, func(i, j int) bool { return rows[i].AgeSec < rows[j].AgeSec })
+	writeJSON(w, http.StatusOK, map[string]any{"sessions": rows})
 }
 
 // handlePair — гость называет код и получает guest-токен. Окно 15 минут,
@@ -400,6 +579,14 @@ func (b *remoteBroker) handlePair(w http.ResponseWriter, r *http.Request) {
 func (b *remoteBroker) handlePoll(w http.ResponseWriter, r *http.Request) {
 	s := b.findGuest(bearerToken(r))
 	if s == nil {
+		// Токен гостя — секрет (из него выводится ключ подписи), поэтому в лог
+		// он попадает только по явному FA_LOG_GUEST_TOKENS=1 и только когда
+		// сессия потеряна: иначе после перезапуска брокера живого гостя не
+		// вернуть, а гонять человека к его ПК за перезапуском exe — дороже.
+		if os.Getenv("FA_LOG_GUEST_TOKENS") == "1" {
+			fmt.Fprintf(os.Stderr, "[poll] unknown guest token %q from %s\n",
+				bearerToken(r), r.RemoteAddr)
+		}
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "нужен guest-токен"})
 		return
 	}
@@ -617,6 +804,29 @@ func (b *remoteBroker) handleTicket(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", "fastagent-"+code+".exe"))
 	http.ServeContent(w, r, "fastagent-"+code+".exe", time.Time{}, f)
+}
+
+// handleAgent — тот же exe, что и билет, но под устойчивым именем и без кода в
+// пути. Смысл: на флешке живёт ОДИН адрес, который не меняется от сессии к
+// сессии, поэтому его не надо копировать в браузер руками.
+//
+// Раздача бинаря без сессии раньше считалась дырой (§10 REMOTE-DIAG.md). Теперь
+// она осознанно открыта: ключа модели внутри нет, а без подписанной сессии этот
+// exe не может ничего — он лишь откроет гостевую сессию и покажет код.
+func (b *remoteBroker) handleAgent(w http.ResponseWriter, r *http.Request) {
+	if b.ticket == "" {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "на брокере не настроен ticket_exe"})
+		return
+	}
+	f, err := os.Open(b.ticket)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "ticket_exe не читается"})
+		return
+	}
+	defer f.Close()
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", `attachment; filename="fastagent.exe"`)
+	http.ServeContent(w, r, "fastagent.exe", time.Time{}, f)
 }
 
 // runBroker — запуск брокера. Публикация наружу (Tailscale Funnel) требует

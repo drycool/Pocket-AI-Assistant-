@@ -32,12 +32,21 @@ const (
 // команда не выполнялась», а оператор остановил сеанс. Очередь и склейка пачки
 // делают из вставки одну реплику; подтверждения по-прежнему берут строки по
 // одной, иначе «yes» из вставки закрыло бы вопрос, которого оператор не видел.
+//
+// batch=false — неконсольный ввод (файл/пайп): там уже нет «паузы», и все
+// строки приходят разом. Склейка в таком режиме съедала ответы «y/n»: полевой
+// прогон 08.12.2026 (GIGA, 10:49) отдал сценарий целиком одной репликой, и
+// подтверждение читало уже пустой stdin — ipconfig /flushdns не выполнился ни
+// разу, хотя сценарий «L2-yes» существует именно для этой проверки.
 type lineSource struct {
 	lines chan string
+	batch bool
 }
 
-func newLineSource(r io.Reader) *lineSource {
-	s := &lineSource{lines: make(chan string, 256)}
+// newLineSource: batch=true — консоль (склейка вставки), false — файл/пайп
+// (строго по строке). Решение принимает вызывающий: у него есть os.Stdin.
+func newLineSource(r io.Reader, batch bool) *lineSource {
+	s := &lineSource{lines: make(chan string, 256), batch: batch}
 	go func() {
 		br := bufio.NewReader(r)
 		defer close(s.lines)
@@ -67,11 +76,17 @@ func (s *lineSource) ReadString(delim byte) (string, error) {
 }
 
 // ReadTurn собирает реплику оператора: первая строка плюс всё, что пришло
-// следом без паузы длиннее quiet. Строки склеиваются через "\n".
+// следом без паузы длиннее quiet. Строки склеиваются через "\n". В
+// неконсольном режиме (batch=false) реплика — всегда ровно одна строка.
 func (s *lineSource) ReadTurn(quiet time.Duration) (string, error) {
 	first, err := s.ReadString('\n')
 	if err != nil {
 		return "", err
+	}
+	// Неконсольный ввод: одна строка — одна реплика. В сценарии полевого теста
+	// строки идут подряд (запрос, «y», «exit»), и склеивать их нельзя.
+	if !s.batch || quiet <= 0 {
+		return strings.TrimSpace(first), nil
 	}
 	parts := []string{strings.TrimRight(first, "\r\n")}
 	size := len(first)

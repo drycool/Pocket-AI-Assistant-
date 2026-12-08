@@ -2,6 +2,8 @@ package main
 
 import (
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -22,7 +24,7 @@ func pipeWriter(pw *io.PipeWriter, chunks ...string) {
 func TestReadTurnСклеиваетВставку(t *testing.T) {
 	pr, pw := io.Pipe()
 	defer pr.Close()
-	s := newLineSource(pr)
+	s := newLineSource(pr, true)
 	pipeWriter(pw, "10.01.2018  21:25    <DIR>          .\n",
 		"11.01.2018  00:13            42 861 cbs.log\n",
 		"C:\\Windows\\system32>\n")
@@ -43,7 +45,7 @@ func TestReadTurnСклеиваетВставку(t *testing.T) {
 func TestReadTurnОднаСтрока(t *testing.T) {
 	pr, pw := io.Pipe()
 	defer pr.Close()
-	s := newLineSource(pr)
+	s := newLineSource(pr, true)
 	pipeWriter(pw, "systeminfo\n")
 
 	got, err := s.ReadTurn(150 * time.Millisecond)
@@ -58,7 +60,7 @@ func TestReadTurnОднаСтрока(t *testing.T) {
 // Конец ввода: отданное не теряется, следующая реплика сообщает io.EOF.
 func TestReadTurnКонецВвода(t *testing.T) {
 	pr, pw := io.Pipe()
-	s := newLineSource(pr)
+	s := newLineSource(pr, true)
 	go func() {
 		_, _ = pw.Write([]byte("bcdedit /enum all\n"))
 		_ = pw.Close()
@@ -84,7 +86,7 @@ func TestReadTurnРежетДлиннуюВставку(t *testing.T) {
 	}
 	pr, pw := io.Pipe()
 	defer pr.Close()
-	s := newLineSource(pr)
+	s := newLineSource(pr, true)
 	pipeWriter(pw, b.String())
 
 	first, err := s.ReadTurn(400 * time.Millisecond)
@@ -108,7 +110,7 @@ func TestReadTurnРежетДлиннуюВставку(t *testing.T) {
 func TestReadStringПоОдной(t *testing.T) {
 	pr, pw := io.Pipe()
 	defer pr.Close()
-	s := newLineSource(pr)
+	s := newLineSource(pr, true)
 	pipeWriter(pw, "yes\n", "/clear\n")
 
 	if !confirm(s, "", "yes") {
@@ -120,5 +122,66 @@ func TestReadStringПоОдной(t *testing.T) {
 	}
 	if strings.TrimSpace(next) != "/clear" {
 		t.Fatalf("вторая строка испорчена: %q", next)
+	}
+}
+
+// Сценарий полевого теста подаётся в stdin файлом: `< tests\field-L2-fix-yes.txt`.
+// В файле строки лежат подряд — запрос, «y», «exit» — и склейка в одну реплику
+// съедала ответ: подтверждение читало уже пустой stdin.
+//
+// Дефект прогона 08.12.2026 (GIGA, 10:49): все сессии уехали по ОДНОЙ реплике,
+// «y» не дошёл до вопроса «Запустить? (y/n)», ipconfig /flushdns не выполнился,
+// хотя сценарий L2-yes существует ровно для этой проверки.
+func TestReadTurnФайлСценарияПоСтрокам(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "field-L2-fix-yes.txt")
+	body := "Дай одну команду для очистки кэша DNS на этом ПК.\n" +
+		"y\n" +
+		"exit\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatalf("сценарий: %v", err)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatalf("открыть сценарий: %v", err)
+	}
+	defer f.Close()
+
+	s := newLineSource(f, false)
+
+	first, err := s.ReadTurn(turnQuiet)
+	if err != nil {
+		t.Fatalf("первая реплика: %v", err)
+	}
+	if first != "Дай одну команду для очистки кэша DNS на этом ПК." {
+		t.Fatalf("запрос склеен с ответом: %q", first)
+	}
+	if !confirm(s, "", "y") {
+		t.Fatal("«y» из файла не дошёл до подтверждения")
+	}
+	next, err := s.ReadTurn(turnQuiet)
+	if err != nil {
+		t.Fatalf("третья реплика: %v", err)
+	}
+	if next != "exit" {
+		t.Fatalf("ждали exit, получили %q", next)
+	}
+}
+
+// Консольный режим не сломан: batch=true по-прежнему склеивает вставку.
+// (Проверка уже есть в TestReadTurnСклеиваетВставку, здесь — граница выбора.)
+func TestReadTurnБезСклейкиНеТеряетСтроки(t *testing.T) {
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	s := newLineSource(pr, false)
+	pipeWriter(pw, "whoami\n", "y\n", "exit\n")
+
+	for _, want := range []string{"whoami", "y", "exit"} {
+		got, err := s.ReadTurn(turnQuiet)
+		if err != nil {
+			t.Fatalf("реплика %q: %v", want, err)
+		}
+		if got != want {
+			t.Fatalf("ждали %q, получили %q", want, got)
+		}
 	}
 }

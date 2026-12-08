@@ -1334,8 +1334,11 @@ func main() {
 	}
 
 	// Один читатель stdin на сеанс: строки копятся в очереди, а пачка от
-	// вставки склеивается в одну реплику (см. input.go).
-	lines := newLineSource(os.Stdin)
+	// вставки склеивается в одну реплику (см. input.go). С файлом/пайпом на
+	// stdin склейки нет: иначе сценарий полевого теста уезжает одной репликой
+	// вместе с ответами «y/n», и подтверждение получает пустой ввод.
+	interactiveStdin := stdinIsTerminal()
+	lines := newLineSource(os.Stdin, interactiveStdin)
 
 	fmt.Println("===================================================")
 	fmt.Println("        FASTAGENT — быстрый агент (Qwen4 первой, DeepSeek — резерв)")
@@ -1351,6 +1354,9 @@ func main() {
 	fmt.Printf("Уровень доступа: %s\n", levelLabels[currentLevel])
 	fmt.Printf("Стриминг: %v | авто-продолжение по выводу команды: %v | журнал: %s\n",
 		cfg.Stream, cfg.AutoFollowup, filepath.Base(actionsLog))
+	if !interactiveStdin {
+		fmt.Println("[i] Ввод не с консоли (файл или канал): строки читаются по одной — ответы y/n доходят до своего вопроса.")
+	}
 	if defs := toolDefsForLevel(currentLevel); len(defs) > 0 {
 		fmt.Printf("Инструменты (L%d): %s\n", currentLevel, toolSummary(currentLevel))
 	} else {

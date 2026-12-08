@@ -105,13 +105,23 @@ func buildExplainPrompt(in explainInput) string {
 		b.WriteString("\nВопрос оператора: что это значит и что делать дальше?\n")
 	}
 	b.WriteString("\nОтветь: что означает вывод; что в порядке и что нет; вероятная причина; следующий шаг. " +
-		"Кратко, без блоков кода и без списка команд (если оператор не попросил).")
+		"Кратко. Если предлагаешь команду для следующего шага — дай её отдельным блоком ```cmd " +
+		"(Windows) или ```bash (Linux), по одной в строке, чтобы оператор мог запустить её номером. " +
+		"Без команды — просто словами, без блоков.")
 	return b.String()
 }
 
+// lastExplainText — последнее толкование словами модели. Из него консоль и
+// чат достают предложенные команды и нумеруют их (run N), чтобы не набирать
+// руками. Отдельная переменная, потому что runExplain печатает по мере
+// стриминга и возвращать текст из середины цикла неудобно.
+var lastExplainText string
+
 // runExplain — спросить модель и напечатать толкование в ТЕРМИНАЛ ОПЕРАТОРА.
-// Никакой отправки гостю здесь нет и быть не должно.
-func runExplain(cfg Config, in explainInput) {
+// Никакой отправки гостю здесь нет и быть не должно. Возвращает текст:
+// вызывающий берёт из него команды для `run N` (см. remote_suggest.go).
+func runExplain(cfg Config, in explainInput) string {
+	lastExplainText = ""
 	fmt.Println()
 	fmt.Println("── ТОЛКОВАНИЕ ВЫВОДА (только для оператора; клиенту не отправляется) ──")
 	fmt.Printf("Шаг: %s\n", in.Line)
@@ -133,18 +143,23 @@ func runExplain(cfg Config, in explainInput) {
 	fmt.Println()
 	if err != nil {
 		fmt.Printf("[!] толкование не получено: %v\n", err)
-		return
+		return ""
 	}
+	lastExplainText = text
 	fmt.Printf("[i] только для оператора: %s, ttft %.2f с, всего %.2f с. Клиенту не отправлено.\n",
 		provider.Name, ttft.Seconds(), time.Since(start).Seconds())
+	return text
 }
 
 // explainLastStep — why в консоли оператора: разобрать последний шаг архива.
-func explainLastStep(cfg Config, arch *sessionArchive, question string) {
+func explainLastStep(cfg Config, arch *sessionArchive, question string) string {
+	// Прошлое толкование сбрасываем сразу: иначе после «толковать нечего»
+	// оператор увидел бы список команд от предыдущего why.
+	lastExplainText = ""
 	idx := lastExplainableIndex(arch)
 	if idx < 0 {
 		fmt.Println("[i] Пока нет шага с выводом — толковать нечего. Сначала quick, diag или run.")
-		return
+		return ""
 	}
 	e := arch.Entries[idx]
 	in := explainInput{
@@ -165,7 +180,7 @@ func explainLastStep(cfg Config, arch *sessionArchive, question string) {
 		}
 		in.Prev = append([]string{fmt.Sprintf("%s — %s", p.Line, state)}, in.Prev...)
 	}
-	runExplain(cfg, in)
+	return runExplain(cfg, in)
 }
 
 // remoteChatWhy — /why в удалённом чате: тот же разбор, но шаг известен из

@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -30,6 +31,7 @@ const consoleHelp = `Команды консоли (R1–R4):
   grep <шаблон> [каталог] [glob]        поиск по содержимому
   glob <шаблон> [каталог]               поиск файлов по имени
   run <команда>                         выполнить команду на госте (R2)
+  run N                                 выполнить команду N из последнего ответа модели
   get <путь на госте> [локальный путь]  забрать файл (R3, до 50 МиБ)
   put <локальный файл> <путь на госте>  положить файл (R3, до 50 МиБ)
   journal [N]                           последние N строк журнала гостя (R4)
@@ -51,7 +53,12 @@ put не пишет в системные каталоги и в секреты;
 уроки в память Jev.
 why и report — РАЗНЫЕ вещи. why — толкование модели для вас: что означает
 вывод, что не так, что дальше; никуда не отправляется и в отчёт не попадает.
-report — текст для клиента: два раздела, «ОБЩИЙ ИТОГ» и «ПО ПУНКТАМ РАБОТЫ».`
+report — текст для клиента: два раздела, «ОБЩИЙ ИТОГ» и «ПО ПУНКТАМ РАБОТЫ».
+
+Ctrl+C НЕ закрывает сеанс: он прерывает ожидание ответа, а команда на госте
+продолжает выполняться. Выход — только exit или quit. Команды, которые
+предложила модель, печатаются с номерами: run 1, run 2 — набирать их руками
+не нужно, а копипаст в терминале удалённого доступа часто недоступен.`
 
 // runRemote — вся операторская часть: сессия (или подключение к уже открытой),
 // ожидание гостя, затем REPL или одна команда (-remote-cmd).
@@ -64,6 +71,15 @@ func runRemote(cfg Config, brokerURL, secret, oneCmd, target string) int {
 	base := remoteNormalizeBase(firstNonEmpty(brokerURL, cfg.Remote.BrokerURL, "http://127.0.0.1:8866"))
 	secret = firstNonEmpty(secret, cfg.Remote.Secret)
 	target = strings.ToLower(strings.TrimSpace(target))
+
+	// Ввод оператора — один источник на сессию: только так Ctrl+C может
+	// разбудить заблокированное чтение маркером (operator_interrupt*.go).
+	// Раньше SIGINT убивал процесс, и оператор оказывался в шелле посреди
+	// сессии — без архива и без закрытой сессии на брокере.
+	opInput = newLineSource(os.Stdin, stdinIsTerminal())
+	opInterrupts = newInterruptHub()
+	installOperatorCtrlC()
+	in := opInput
 
 	events := make(chan remoteEvent, 64)
 	var code string
@@ -81,6 +97,7 @@ func runRemote(cfg Config, brokerURL, secret, oneCmd, target string) int {
 		fmt.Println("        FASTAGENT — консоль удалённой диагностики (R1–R5)")
 		fmt.Println("===================================================")
 		fmt.Printf("Сессия: %s | брокер: %s\n", code, base)
+		installOperatorExit(func() { remoteCloseSessionQuiet(base, secret, code) })
 		if path, terr := remoteTicketFile(cfg, code); terr == nil {
 			fmt.Printf("Файл-билет: %s\n", path)
 			fmt.Println("Перетащите его в окно AnyDesk; гость дважды щёлкнет — и подключится.")
@@ -93,12 +110,13 @@ func runRemote(cfg Config, brokerURL, secret, oneCmd, target string) int {
 		fmt.Println("[i] Жду подключения гостя (окно 15 минут, Ctrl+C — отмена)…")
 		key, ok = remoteWaitPair(events, code, remotePairWindow)
 		if !ok {
-			fmt.Println("[!] Гость не подключился.")
+			fmt.Println("[i] Гость не подключился (или ожидание отменено) — закрываю сессию.")
+			remoteCloseSessionQuiet(base, secret, code)
 			return 1
 		}
 	} else {
 		if target == "list" || target == "auto" {
-			code = remotePickGuest(base, secret)
+			code = remotePickGuest(base, secret, in)
 			if code == "" {
 				return 1
 			}
@@ -113,6 +131,7 @@ func runRemote(cfg Config, brokerURL, secret, oneCmd, target string) int {
 		fmt.Println("        FASTAGENT — консоль удалённой диагностики (R1–R5)")
 		fmt.Println("===================================================")
 		fmt.Printf("Сессия: %s | брокер: %s\n", code, base)
+		installOperatorExit(func() { remoteCloseSessionQuiet(base, secret, code) })
 		go remoteListenEvents(base, code, secret, events)
 		key, ok = remoteAttach(base, secret, code, events)
 		if !ok {
@@ -120,6 +139,7 @@ func runRemote(cfg Config, brokerURL, secret, oneCmd, target string) int {
 		}
 	}
 	fmt.Println("[OK] Гость на связи. Дальше — меню; старая консоль команд: -plain.")
+	printOperatorHints()
 	if archiveMemoryDir != "" {
 		note := ""
 		if archiveReindex {
@@ -132,7 +152,7 @@ func runRemote(cfg Config, brokerURL, secret, oneCmd, target string) int {
 
 	arch := newSessionArchive(code, base)
 	if strings.TrimSpace(oneCmd) != "" {
-		rc := remoteRunOne(cfg, base, secret, code, key, oneCmd, events, arch)
+		rc := remoteRunOne(cfg, base, secret, code, key, oneCmd, events, arch, in)
 		if arch.dirty {
 			saveArchive(arch, "одна команда: "+oneCmd)
 		}
@@ -141,9 +161,9 @@ func runRemote(cfg Config, brokerURL, secret, oneCmd, target string) int {
 	// R5: после пары — меню оператора, если не просили старую консоль.
 	var rc int
 	if operatorPlain {
-		rc = remoteREPL(cfg, base, secret, code, key, events, arch)
+		rc = remoteREPL(cfg, base, secret, code, key, events, arch, in)
 	} else {
-		rc = runOperatorUI(cfg, base, secret, code, key, events, arch)
+		rc = runOperatorUI(cfg, base, secret, code, key, events, arch, in)
 	}
 	if arch.dirty {
 		// Заметку берём из последнего сохранения: иначе quit после `save
@@ -152,6 +172,17 @@ func runRemote(cfg Config, brokerURL, secret, oneCmd, target string) int {
 		saveArchive(arch, arch.lastNote)
 	}
 	return rc
+}
+
+// printOperatorHints — как выйти и как копировать, чтобы оператор не искал
+// это опытом. Отдельной функцией: тексты платформенные, а печать одна.
+func printOperatorHints() {
+	fmt.Println("  Ctrl+C — не выход: прерывает ожидание, сессия и команда на госте остаются.")
+	if runtime.GOOS == "windows" {
+		fmt.Println("  Копипаст: выделите мышью и нажмите Enter или правый клик (копировать), правый клик — вставить.")
+	} else {
+		fmt.Println("  Копипаст: Ctrl+Shift+C / Ctrl+Shift+V в окне терминала. Ctrl+C — прерывание, не копирование.")
+	}
 }
 
 // remoteJournal — R4: попросить у гостя хвост его журнала. Отдельной ручкой, а
@@ -194,6 +225,7 @@ func pullGuestJournal(base, secret, code string, key []byte, events <-chan remot
 // Параллельно обрабатываем closed, иначе ожидание зависнет на закрытой сессии.
 func remoteWaitPair(events <-chan remoteEvent, code string, timeout time.Duration) ([]byte, bool) {
 	deadline := time.After(timeout)
+	cancel := ctrlCChan()
 	for {
 		select {
 		case ev := <-events:
@@ -204,6 +236,9 @@ func remoteWaitPair(events <-chan remoteEvent, code string, timeout time.Duratio
 			case "closed":
 				return nil, false
 			}
+		case <-cancel:
+			fmt.Println("[i] Ожидание подключения прервано (Ctrl+C).")
+			return nil, false
 		case <-deadline:
 			return nil, false
 		}
@@ -215,6 +250,7 @@ func remoteWaitPair(events <-chan remoteEvent, code string, timeout time.Duratio
 // (commandTimeout на госте поднимает их до 45), поэтому run ждёт дольше.
 func remoteWaitResult(events <-chan remoteEvent, id string, timeout time.Duration) (remoteResult, bool) {
 	deadline := time.After(timeout)
+	cancel := ctrlCChan()
 	for {
 		select {
 		case ev := <-events:
@@ -232,6 +268,9 @@ func remoteWaitResult(events <-chan remoteEvent, id string, timeout time.Duratio
 				fmt.Println("[link] сессия закрыта гостем.")
 				return remoteResult{}, false
 			}
+		case <-cancel:
+			fmt.Println("\n[i] Ожидание ответа гостя прервано (Ctrl+C); команда на госте могла ещё выполняться.")
+			return remoteResult{}, false
 		case <-deadline:
 			fmt.Printf("[!] Гость не ответил за %s (команда могла ещё выполняться).\n", timeout)
 			return remoteResult{}, false
@@ -438,7 +477,7 @@ func remoteGetFileTo(base, secret, code string, key []byte, remotePath, localPat
 // первый кусок уходит БЕЗ approved, гость классифицирует запись и просит
 // подтверждение; y спрашивается здесь; только после него куски пишутся.
 // Файл на госте появляется под настоящим именем после сверки sha256.
-func remotePutFile(reader *bufio.Reader, base, secret, code string, key []byte, localPath, remotePath string, events <-chan remoteEvent) (remoteResult, bool) {
+func remotePutFile(reader lineReader, base, secret, code string, key []byte, localPath, remotePath string, events <-chan remoteEvent) (remoteResult, bool) {
 	fi, err := os.Stat(localPath)
 	if err != nil {
 		fmt.Printf("[ERROR] локальный файл: %v\n", err)
@@ -605,7 +644,7 @@ func remoteFileSum(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-func remoteRunOne(cfg Config, base, secret, code string, key []byte, line string, events <-chan remoteEvent, arch *sessionArchive) int {
+func remoteRunOne(cfg Config, base, secret, code string, key []byte, line string, events <-chan remoteEvent, arch *sessionArchive, reader lineReader) int {
 	kind, args, quit, err := parseRemoteCommand(line)
 	if err != nil {
 		fmt.Println(err)
@@ -617,7 +656,6 @@ func remoteRunOne(cfg Config, base, secret, code string, key []byte, line string
 	}
 	// reader нужен только для y/n при run и put; если stdin не терминал,
 	// confirm честно откажет — автоподтверждения в этом режиме нет.
-	reader := bufio.NewReader(os.Stdin)
 	if !remoteRunParsed(cfg, reader, base, secret, code, key, line, kind, args, events, arch) {
 		return 1
 	}
@@ -626,7 +664,7 @@ func remoteRunOne(cfg Config, base, secret, code string, key []byte, line string
 
 // remoteRunParsed — одна разобранная команда консоли: передача файла идёт
 // своим путём (несколько запросов-ответов), остальное — одной командой.
-func remoteRunParsed(cfg Config, reader *bufio.Reader, base, secret, code string, key []byte,
+func remoteRunParsed(cfg Config, reader lineReader, base, secret, code string, key []byte,
 	line, kind string, args json.RawMessage, events <-chan remoteEvent, arch *sessionArchive) bool {
 	switch kind {
 	case "save":
@@ -711,17 +749,32 @@ func remoteRunParsed(cfg Config, reader *bufio.Reader, base, secret, code string
 	return ok
 }
 
-func remoteREPL(cfg Config, base, secret, code string, key []byte, events <-chan remoteEvent, arch *sessionArchive) int {
-	reader := bufio.NewReader(os.Stdin)
+func remoteREPL(cfg Config, base, secret, code string, key []byte, events <-chan remoteEvent, arch *sessionArchive, reader lineReader) int {
+	// sugg — команды из последнего ответа модели: оператор запускает их
+	// номером (run 2), а не набирает заново.
+	var sugg suggestionList
 	for {
 		fmt.Print("fa> ")
 		line, err := reader.ReadString('\n')
 		if err != nil {
 			break
 		}
+		if ctrlCLine(line) {
+			printCtrlCHint()
+			continue
+		}
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
+		}
+		if n, ok := suggestionRef(line); ok && sugg.Len() > 0 {
+			cmd, found := sugg.Pick(n)
+			if !found {
+				fmt.Printf("[i] в списке нет команды %d (их %d).\n", n, sugg.Len())
+				continue
+			}
+			fmt.Printf("[i] команда %d: %s\n", n, cmd)
+			line = "run " + cmd
 		}
 		kind, args, quit, perr := parseRemoteCommand(line)
 		if perr != nil {
@@ -742,6 +795,11 @@ func remoteREPL(cfg Config, base, secret, code string, key []byte, events <-chan
 		}
 		remoteRunParsed(cfg, reader, base, secret, code, key, line, kind, args, events, arch)
 		switch kind {
+		case "why":
+			// Толкование может называть следующий шаг: нумеруем команды,
+			// чтобы их можно было выполнить как run 1, run 2.
+			sugg.Set(suggestedFromAnswer(lastExplainText))
+			sugg.Show("run")
 		case "run", "quick", "diag":
 			// Толкование — по запросу, а не автоматически: одна подсказка,
 			// чтобы оператор знал рычаг, и ни одного лишнего запроса к модели.
@@ -942,6 +1000,14 @@ func remoteCloseSession(base, secret, code string) {
 	}
 }
 
+// remoteCloseSessionQuiet — то же, но без печати: зовётся из обработчика
+// закрытия окна/SSH, где stdout уже может быть недоступен, а шум в консоли
+// клиента только мешает.
+func remoteCloseSessionQuiet(base, secret, code string) {
+	body, _ := json.Marshal(map[string]string{"code": code})
+	_ = remoteJSON(http.MethodPost, base+"/fa/close", secret, body, nil)
+}
+
 // remoteStatus — состояние сессии глазами оператора.
 type remoteStatus struct {
 	Code       string
@@ -1009,7 +1075,7 @@ func remoteAttach(base, secret, code string, events <-chan remoteEvent) ([]byte,
 
 // remotePickGuest — список ждущих гостей и выбор номера. Это и есть замена
 // передаче кода: гость назвал себя сам, оператору остаётся ткнуть в строку.
-func remotePickGuest(base, secret string) string {
+func remotePickGuest(base, secret string, in lineReader) string {
 	var out struct {
 		Sessions []struct {
 			Code      string `json:"code"`
@@ -1051,8 +1117,15 @@ func remotePickGuest(base, secret string) string {
 		return out.Sessions[0].Code
 	}
 	fmt.Print("Номер сессии (Enter — отмена): ")
-	line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
-	line = strings.TrimSpace(line)
+	if in == nil {
+		return ""
+	}
+	raw, _ := in.ReadString('\n')
+	if ctrlCLine(raw) {
+		printCtrlCHint()
+		return ""
+	}
+	line := strings.TrimSpace(raw)
 	if line == "" {
 		return ""
 	}

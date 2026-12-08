@@ -15,7 +15,6 @@
 package main
 
 import (
-	"bufio"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -45,7 +44,7 @@ type opState struct {
 	key    []byte
 	events <-chan remoteEvent
 	arch   *sessionArchive
-	reader *bufio.Reader
+	reader lineReader
 	sc     *scenario
 
 	mandatoryOK bool
@@ -58,11 +57,11 @@ type opState struct {
 }
 
 // runOperatorUI — точка входа после пары. Возвращает код выхода консоли.
-func runOperatorUI(cfg Config, base, secret, code string, key []byte, events <-chan remoteEvent, arch *sessionArchive) int {
+func runOperatorUI(cfg Config, base, secret, code string, key []byte, events <-chan remoteEvent, arch *sessionArchive, reader lineReader) int {
 	st := &opState{
 		cfg: cfg, base: base, secret: secret, code: code,
 		key: key, events: events, arch: arch,
-		reader: bufio.NewReader(os.Stdin),
+		reader: reader,
 	}
 	if name := strings.TrimSpace(operatorScenarioName); name != "" {
 		sc, err := loadScenario(name)
@@ -97,6 +96,10 @@ func runOperatorUI(cfg Config, base, secret, code string, key []byte, events <-c
 		line, err := st.reader.ReadString('\n')
 		if err != nil {
 			return opQuit(st)
+		}
+		if ctrlCLine(line) {
+			printCtrlCHint()
+			continue
 		}
 		switch strings.TrimSpace(line) {
 		case "1":
@@ -435,6 +438,10 @@ func opFixes(st *opState) {
 	if err != nil {
 		return
 	}
+	if ctrlCLine(line) {
+		printCtrlCHint()
+		return
+	}
 	n, perr := strconv.Atoi(strings.TrimSpace(line))
 	if perr != nil || n < 0 || n > len(st.sc.Fixes) {
 		fmt.Println("Нет такого пункта.")
@@ -561,6 +568,10 @@ func opScenarios(st *opState) {
 	fmt.Print("Выбор: ")
 	line, err := st.reader.ReadString('\n')
 	if err != nil {
+		return
+	}
+	if ctrlCLine(line) {
+		printCtrlCHint()
 		return
 	}
 	n, perr := strconv.Atoi(strings.TrimSpace(line))
@@ -718,10 +729,15 @@ func opQuit(st *opState) int {
 }
 
 // opConfirm — подтверждение оператора: Enter не считается согласием.
-func opConfirm(reader *bufio.Reader, prompt string) bool {
+// Ctrl+C здесь — это «нет»: команда на гость не уходит.
+func opConfirm(reader lineReader, prompt string) bool {
 	fmt.Print(prompt)
 	line, err := reader.ReadString('\n')
 	if err != nil {
+		return false
+	}
+	if ctrlCLine(line) {
+		printCtrlCHint()
 		return false
 	}
 	switch strings.ToLower(strings.TrimSpace(line)) {

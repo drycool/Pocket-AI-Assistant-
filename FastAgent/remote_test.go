@@ -952,7 +952,7 @@ func TestGuestSessionListNeedsSecret(t *testing.T) {
 	}
 
 	// С секретом — одна живая сессия, и гость опознан по имени машины.
-	code := remotePickGuest(srv.URL, "s3cret")
+	code := remotePickGuest(srv.URL, "s3cret", nil)
 	if !validRemoteCode(code) {
 		t.Fatalf("список не вернул сессию: %q", code)
 	}

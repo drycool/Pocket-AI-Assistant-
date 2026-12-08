@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"io"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -41,6 +42,41 @@ const (
 type lineSource struct {
 	lines chan string
 	batch bool
+
+	// mu/closed — очередь может закрыться (конец ввода), а Ctrl+C прийти в
+	// тот же момент. Отправка маркера и закрытие идут под одним замком,
+	// иначе был бы панический «send on closed channel».
+	mu     sync.Mutex
+	closed bool
+}
+
+// interruptMarker — синтетическая строка, которую Ctrl+C кладёт в очередь
+// ввода. Читающий цикл просыпается, печатает подсказку и продолжает работу;
+// процесс при этом не умирает (см. operator_interrupt*.go).
+const interruptMarker = "\x00ctrl-c"
+
+// Interrupt — разбудить читателя после Ctrl+C. Маркер встаёт в ту же очередь,
+// что и настоящий ввод, поэтому порядок не теряется: сначала дочитается
+// начатая пачка, потом приходит маркер.
+func (s *lineSource) Interrupt() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
+	select {
+	case s.lines <- interruptMarker + "\n":
+	default:
+	}
+}
+
+// closeLines — закрыть очередь ровно один раз и не дать Interrupt писать в
+// закрытый канал.
+func (s *lineSource) closeLines() {
+	s.mu.Lock()
+	s.closed = true
+	close(s.lines)
+	s.mu.Unlock()
 }
 
 // newLineSource: batch=true — консоль (склейка вставки), false — файл/пайп
@@ -49,7 +85,7 @@ func newLineSource(r io.Reader, batch bool) *lineSource {
 	s := &lineSource{lines: make(chan string, 256), batch: batch}
 	go func() {
 		br := bufio.NewReader(r)
-		defer close(s.lines)
+		defer s.closeLines()
 		for {
 			line, err := br.ReadString('\n')
 			if line != "" {

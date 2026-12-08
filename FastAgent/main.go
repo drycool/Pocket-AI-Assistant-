@@ -1133,6 +1133,12 @@ func confirm(reader lineReader, prompt string, word string) bool {
 	if err != nil {
 		return false
 	}
+	// Ctrl+C на вопросе «выполнить?» — это «нет», а не выход из программы:
+	// иначе оператор терял бы сессию, отвечая «нет» привычным сочетанием.
+	if ctrlCLine(line) {
+		printCtrlCHint()
+		return false
+	}
 	return strings.EqualFold(strings.TrimSpace(line), word)
 }
 

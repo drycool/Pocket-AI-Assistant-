@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -72,10 +73,13 @@ func remoteChatHelp() {
 	fmt.Println("Команды чата (всё остальное — вопрос агенту):")
 	fmt.Println("  /report [заметка]  отчёт КЛИЕНТУ: «общий итог» + «по пунктам работы»")
 	fmt.Println("  /why [вопрос]      толкование последнего вывода — ТОЛЬКО в вашем терминале")
+	fmt.Println("  /run N             выполнить команду N из последнего ответа (не набирать руками)")
 	fmt.Println("  /clear             очистить историю, гостевая сессия остаётся")
 	fmt.Println("  /help              эта справка")
 	fmt.Println("  /exit, /menu       назад в меню (сессия не закрывается)")
 	fmt.Println()
+	fmt.Println("Ctrl+C НЕ закрывает чат и не отменяет команду на госте: он прерывает")
+	fmt.Println("ожидание ответа. Выход — /exit. Команды с номерами запускаются как /run 1.")
 	fmt.Println("Инструменты агента выполняются НА ГОСТЕ: read_file, grep_search,")
 	fmt.Println("file_glob_search, quick_probe, hardware_health. Команды из ответа модели")
 	fmt.Println("(блок cmd) тоже уходят на гостя — изменения только после вашего y/n.")
@@ -142,6 +146,27 @@ func opAgent(st *opState) int {
 
 	var history []Message
 	var lastStep *guestStep
+	// sugg — команды из последнего ответа, которые агент не выполнил сам
+	// (блоки «человеку»): их запускают номером /run N.
+	var sugg suggestionList
+	// runCmd — выполнить команду на госте и дописать вывод в историю. false —
+	// сессия кончилась, чат надо завершить.
+	runCmd := func(cmd string) bool {
+		var step *guestStep
+		var ok bool
+		history, step, ok = st.runGuestCommand(cmd, history)
+		if !ok {
+			save(history)
+			if st.guestGone() {
+				fmt.Println("[i] сессия закрыта — чат завершён.")
+			} else {
+				fmt.Println("[!] гость не ответил — возвращаюсь в меню.")
+			}
+			return false
+		}
+		lastStep = step
+		return true
+	}
 	remoteChatHelp()
 	for {
 		fmt.Print("\nоператор> ")
@@ -149,6 +174,10 @@ func opAgent(st *opState) int {
 		if err != nil {
 			save(history)
 			return 0
+		}
+		if ctrlCLine(line) {
+			printCtrlCHint()
+			continue
 		}
 		text := strings.TrimSpace(line)
 		if text == "" {
@@ -170,6 +199,24 @@ func opAgent(st *opState) int {
 			fmt.Println("[i] история чата очищена; гостевая сессия та же.")
 			continue
 		}
+		if strings.HasPrefix(low, "/run") {
+			rest := strings.TrimSpace(text[len("/run"):])
+			n, nerr := strconv.Atoi(strings.TrimPrefix(rest, "#"))
+			if nerr != nil || n < 1 {
+				fmt.Println("[i] /run N — выполнить команду N из последнего ответа; список печатается после ответа модели.")
+				continue
+			}
+			cmd, found := sugg.Pick(n)
+			if !found {
+				fmt.Printf("[i] в списке нет команды %d (их %d).\n", n, sugg.Len())
+				continue
+			}
+			if !runCmd(cmd) {
+				return 0
+			}
+			save(history)
+			continue
+		}
 		if strings.HasPrefix(low, "/report") {
 			note := strings.TrimSpace(text[len("/report"):])
 			history = st.remoteChatReport(history, note)
@@ -182,6 +229,8 @@ func opAgent(st *opState) int {
 				q = strings.TrimSpace(text[i:])
 			}
 			st.remoteChatWhy(lastStep, host, q)
+			sugg.Set(suggestedFromAnswer(lastExplainText))
+			sugg.Show("/run")
 			continue
 		}
 
@@ -211,26 +260,33 @@ func opAgent(st *opState) int {
 		// Команды из ответа выполняются на госте, а не здесь. Чтение пройдёт
 		// без вопросов по политике гостя; изменение спросит y/n здесь.
 		for _, cmd := range extractCommands(answer) {
-			fmt.Printf("\n[run] на госте: %s\n", cmd)
-			raw, _ := json.Marshal(map[string]any{"command": cmd})
-			res, ok := remoteSubmit(st.reader, st.base, st.secret, st.code, st.key, "run", raw, st.events)
-			if !ok {
-				save(history)
-				if st.guestGone() {
-					fmt.Println("[i] сессия закрыта — чат завершён.")
-				} else {
-					fmt.Println("[!] гость не ответил — возвращаюсь в меню.")
-				}
+			if !runCmd(cmd) {
 				return 0
 			}
-			remotePrintResult(res)
-			lastStep = &guestStep{cmd: cmd, res: res}
-			history = append(history, Message{Role: "user", Content: fmt.Sprintf(
-				"Вывод команды `%s` на госте (код %d, %.2f с):\n%s",
-				cmd, res.Exit, float64(res.MS)/1000, truncate(res.Out, 4000))})
 		}
+		// Блоки «человеку» (cmd-manual) не исполняются сами: показываем их
+		// номерами, чтобы оператор запустил нужную как /run N, не набирая.
+		sugg.Set(extractManualCommands(answer))
+		sugg.Show("/run")
 		save(history)
 	}
+}
+
+// runGuestCommand — одна команда на гость: печать результата, запись вывода в
+// историю и обновление последнего шага для /why. ok=false — сессия кончилась
+// (гость закрыл её или не ответил), чат должен завершиться.
+func (st *opState) runGuestCommand(cmd string, history []Message) ([]Message, *guestStep, bool) {
+	fmt.Printf("\n[run] на госте: %s\n", cmd)
+	raw, _ := json.Marshal(map[string]any{"command": cmd})
+	res, ok := remoteSubmit(st.reader, st.base, st.secret, st.code, st.key, "run", raw, st.events)
+	if !ok {
+		return history, nil, false
+	}
+	remotePrintResult(res)
+	history = append(history, Message{Role: "user", Content: fmt.Sprintf(
+		"Вывод команды `%s` на госте (код %d, %.2f с):\n%s",
+		cmd, res.Exit, float64(res.MS)/1000, truncate(res.Out, 4000))})
+	return history, &guestStep{cmd: cmd, res: res}, true
 }
 
 // guestHostUser — кто гость, по данным брокера (без команд на нём).

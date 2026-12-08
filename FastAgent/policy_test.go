@@ -101,10 +101,17 @@ func TestClassify(t *testing.T) {
 		{"systemctl restart nginx", L2Fix, VNeedsYes},
 		{"systemctl status nginx", L1Read, VReadOnly},
 
-		// Незнакомая команда: запрещена до L3, на L3 — с подтверждением.
+		// Незнакомая команда: белый список больше не решает, что исполнять. На L1
+		// (только чтение) — отказ, на L2+ — с подтверждением оператора.
 		{"mycustomtool --scan", L1Read, VNotAllowed},
-		{"mycustomtool --scan", L2Fix, VNotAllowed},
+		{"mycustomtool --scan", L2Fix, VNeedsYes},
 		{"mycustomtool --scan", L3Admin, VNeedsYes},
+		// Политика «подтверждение каждой команды»: изменение вне списка починок
+		// выполняется с L2 после y/n, а не отсекается «нет в белом списке».
+		{"Set-Service Spooler -StartupType Manual", L2Fix, VNeedsYes},
+		{"wevtutil sl System /ms:20971520", L2Fix, VNeedsYes},
+		// Опасное по-прежнему только L3: список остаётся границей уровня.
+		{"reg add HKLM\\Software\\Foo /v x /t REG_SZ /d 1 /f", L2Fix, VForbidden},
 		// На L0 запрет однозначный — иначе сообщение советовало бы L3, хотя на L0
 		// не выполняется ничего (расхождение нашла самопроверка `-policycheck`).
 		{"mycustomtool --scan", L0Chat, VForbidden},

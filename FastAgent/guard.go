@@ -84,5 +84,5 @@ func (g *commandGuard) reset() {
 // оператора. Формулировки — из handleCommand; меняются там же.
 func isPolicyRefusal(note string) bool {
 	return strings.HasPrefix(note, "запрещена политикой") ||
-		strings.HasPrefix(note, "нет в белом списке")
+		strings.HasPrefix(note, "вне уровня")
 }

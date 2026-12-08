@@ -4,10 +4,12 @@
 // (fastagent-a1b2c3.exe), поэтому на чужой клавиатуре не набирается ничего.
 // Гость звонит наружу, длинно поллит команды, проверяет подпись и исполняет
 // R1 (чтение: diag, read_file, grep_search, file_glob_search), R2 (`run` —
-// только после подтверждения оператора) и R3 (get_file/put_file кусками).
-// L3 удалённо не разрешён: уровень гостя в этом режиме — L2, опасное и
-// «вне белого списка» отклоняется. Запись файла (put_file) — тоже L2, то есть
-// только с подтверждением оператора; куски без approved не пишутся вообще.
+// каждая изменяющая команда только после подтверждения оператора) и R3
+// (get_file/put_file кусками). Политика — «подтверждение каждой команды», а не
+// белый список: на L2 выполняется любая неопасная команда, но лишь после y/n
+// оператора, опасное — только на L3 и тоже с подтверждением. Уровень задаёт
+// оператор командой level (см. remoteExecLevel). Запись файла (put_file) —
+// тоже L2, то есть только с подтверждением; куски без approved не пишутся.
 package main
 
 import (
@@ -23,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -128,20 +131,20 @@ func runLink(cfg Config, brokerURL string) int {
 	// выключение сеанса ловятся здесь (см. remote_close_windows.go и
 	// remote_close_unix.go).
 	installCloseHandler(func() { linkClose(base, guest) })
-	// R2: удалённо — не выше L2 (L3 остаётся физическому присутствию), кроме
-	// одного случая: в конфиге гостя стоит full_access, то есть владелец машины
-	// дал явное согласие на полный доступ. Тогда сессия остаётся на L3, а
-	// опасные команды по-прежнему требуют подтверждения оператора.
+	// R2: стартовый потолок удалённой сессии — L2 (либо L3 при full_access в
+	// конфиге гостя). Дальше уровень двигает ОПЕРАТОР командой level: 3 —
+	// включая опасные команды, но каждая всё равно подтверждается.
 	newLevel := linkLevel(currentLevel)
 	switch {
 	case newLevel > currentLevel:
-		fmt.Println("[i] Удалённый режим: уровень поднят до L2 (каждое изменение — только с y/n оператора).")
+		fmt.Println("[i] Удалённый режим: уровень поднят до L2 (каждая изменяющая команда — только с подтверждением оператора).")
 	case fullAccessEnabled:
-		fmt.Println("[!] full_access: удалённая сессия на L3 — согласие владельца записано в конфиге.")
+		fmt.Println("[!] full_access: удалённая сессия начинается на L3 — согласие владельца записано в конфиге.")
 	case newLevel < currentLevel:
-		fmt.Println("[i] Удалённый режим: уровень L2 — L3 удалённо не разрешён.")
+		fmt.Println("[i] Удалённый режим: уровень приведён к L2 — выше поднимает оператор командой level 3.")
 	}
 	currentLevel = newLevel
+	fmt.Printf("  Политика: %s\n", levelLabels[currentLevel])
 	fmt.Println("===================================================")
 	fmt.Println("  FASTAGENT — диагностика компьютера")
 	fmt.Println("===================================================")
@@ -151,7 +154,7 @@ func runLink(cfg Config, brokerURL string) int {
 	} else {
 		fmt.Println("  [OK] Связь с оператором установлена.")
 		fmt.Println("  Оператор видит этот компьютер. Чтение — без вопросов,")
-		fmt.Println("  изменения — только после его подтверждения.")
+		fmt.Println("  каждая изменяющая команда — только после его подтверждения.")
 	}
 	fmt.Println("  Это окно не закрывайте: в конце оно попрощается само.")
 	fmt.Printf("  Сессия: %s\n", code)
@@ -228,12 +231,12 @@ type execOutcome struct {
 	sha    string
 }
 
-// linkLevel — на каком уровне гость отдаёт удалённую сессию.
-// R2: по умолчанию L2 (изменения — только с подтверждением оператора), L3
-// остаётся физическому присутствию. Единственное исключение — full_access в
-// конфиге гостя: владелец машины дал явное согласие на полный доступ, и сессия
-// остаётся на L3. Флаг читается только из локального конфига, поэтому оператор
-// не может включить его удалённо.
+// linkLevel — уровень, на котором гость ОТКРЫВАЕТ удалённую сессию.
+// По умолчанию L2: каждая изменяющая команда выполняется только после
+// подтверждения оператора. full_access в конфиге гостя (явное согласие
+// владельца машины) поднимает стартовый уровень до L3. Дальше уровень в
+// пределах L1..L3 двигает сам оператор командой level — но и на L3 каждая
+// команда подтверждается: полного доверия без подтверждения нет.
 func linkLevel(base int) int {
 	if fullAccessEnabled {
 		return L3Admin
@@ -261,6 +264,12 @@ func remoteExec(c remoteCmd) execOutcome {
 		}
 		logRemoteAction("diag", VReadOnly, true, out)
 		return execOutcome{out: truncate(out, remoteMaxResultSize), exit: rc, ok: true}
+	}
+	if c.Kind == "level" {
+		// R2: уровень политики гостя задаёт оператор командой level, а не брокер
+		// и не конфиг. Именно этого не хватало: раньше L3 удалённо был
+		// недостижим, и «вне списка» оставалось отказом навсегда.
+		return remoteExecLevel(c, args)
 	}
 	if c.Kind == "run" {
 		return remoteExecRun(c, args)
@@ -331,8 +340,9 @@ func remoteExecRun(c remoteCmd, args map[string]any) execOutcome {
 	verdict := classify(cmdText, currentLevel)
 	switch verdict {
 	case VForbidden, VNotAllowed:
-		// L3 удалённо не разрешён: опасное и «вне белого списка» — отказ, и
-		// никакое approved здесь не помогает — это граница режима, а не сессии.
+		// Граница уровня, а не сессии: опасное выполняется с L3 (и каждая такая
+		// команда подтверждается отдельно), чтение — с L1. Оператор поднимает
+		// уровень командой level и повторяет попытку.
 		msg := fmt.Sprintf("R2: команда не выполняется на госте (уровень L%d): %s", currentLevel, verdict)
 		logRemoteAction(cmdText, verdict, false, "отказ: "+msg)
 		return execOutcome{out: msg, exit: -1, verdict: verdict.String()}
@@ -362,6 +372,62 @@ func remoteExecRun(c remoteCmd, args map[string]any) execOutcome {
 		ok:      true,
 		verdict: verdict.String(),
 	}
+}
+
+// ---------------------------------------------------------------------------
+// R2: уровень политики гостя
+// ---------------------------------------------------------------------------
+
+// remoteExecLevel — смена уровня политики ГОСТЯ по команде оператора.
+// Раньше удалённая сессия навсегда оставалась на L2 (L3 — только через
+// full_access в конфиге гостя), и «команда вне списка» была отказом, который
+// нельзя обойти из консоли. Теперь уровень — такая же команда, как остальные:
+// повышение подтверждается оператором (граница дозволенного расширяется),
+// понижение применяется сразу (оно сужает доступ). Без аргумента — вопрос
+// «какой уровень сейчас», это чтение.
+//
+// full_access в конфиге гостя этим не подменяется: он открывает запись в
+// системные каталоги и задаёт потолок, а level двигает политику команд в
+// пределах L1..L3.
+func remoteExecLevel(c remoteCmd, args map[string]any) execOutcome {
+	want := -1
+	switch v := args["level"].(type) {
+	case float64:
+		want = int(v)
+	case string:
+		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
+			want = n
+		}
+	}
+	if want < 0 {
+		msg := fmt.Sprintf("уровень гостя: L%d — %s", currentLevel, levelLabels[currentLevel])
+		logRemoteAction("level", VReadOnly, true, "запрос уровня")
+		return execOutcome{out: msg, ok: true, verdict: VReadOnly.String()}
+	}
+	if want < L1Read || want > L3Admin {
+		msg := "уровень должен быть 1, 2 или 3"
+		logRemoteAction("level", VForbidden, false, msg)
+		return execOutcome{out: msg, exit: -1, verdict: VForbidden.String()}
+	}
+	if want == currentLevel {
+		return execOutcome{out: fmt.Sprintf("уровень уже L%d — %s", currentLevel, levelLabels[currentLevel]),
+			ok: true, verdict: VReadOnly.String()}
+	}
+	if want > currentLevel && !c.Approved {
+		logRemoteAction("level", VNeedsYes, false, fmt.Sprintf("ждёт подтверждения: L%d → L%d", currentLevel, want))
+		return execOutcome{
+			out:           fmt.Sprintf("нужно подтверждение оператора: смена уровня L%d → L%d", currentLevel, want),
+			exit:          -2,
+			needsApproval: true,
+			verdict:       VNeedsYes.String(),
+		}
+	}
+	prev := currentLevel
+	currentLevel = want
+	fmt.Printf("[i] Оператор сменил уровень доступа: L%d → L%d\n", prev, currentLevel)
+	msg := fmt.Sprintf("уровень гостя: L%d → L%d — %s", prev, currentLevel, levelLabels[currentLevel])
+	logRemoteAction("level", VNeedsYes, true, msg)
+	return execOutcome{out: msg, ok: true, verdict: VNeedsYes.String()}
 }
 
 // ---------------------------------------------------------------------------

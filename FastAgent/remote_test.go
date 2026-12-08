@@ -427,6 +427,9 @@ func TestParseRemoteCommand(t *testing.T) {
 		{`get C:\Windows\win.ini /tmp/win.ini`, "get_file", false, map[string]string{"path": `C:\Windows\win.ini`, "local": "/tmp/win.ini"}},
 		{`get "C:\Program Files\app.ini"`, "get_file", false, map[string]string{"path": `C:\Program Files\app.ini`}},
 		{`put /tmp/up.bin C:\Users\Public\up.bin`, "put_file", false, map[string]string{"local": "/tmp/up.bin", "path": `C:\Users\Public\up.bin`}},
+		{"level", "level", false, nil},
+		{"level 3", "level", false, nil},
+		{"/level 2", "level", false, nil},
 		{"help", "", false, nil},
 		{"quit", "close", true, nil},
 	}
@@ -453,10 +456,87 @@ func TestParseRemoteCommand(t *testing.T) {
 		}
 	}
 
-	for _, bad := range []string{"read", "grep", "glob", "run", "get", "put", `read "незакрытая`} {
+	for _, bad := range []string{"read", "grep", "glob", "run", "get", "put", "level 0", "level 7", "level abc", `read "незакрытая`} {
 		if _, _, _, err := parseRemoteCommand(bad); err == nil {
 			t.Errorf("%q: ожидалась ошибка", bad)
 		}
+	}
+}
+
+// level с числом: аргумент уходит на гость числом, а не строкой, и без числа
+// команда остаётся вопросом «какой уровень сейчас».
+func TestParseRemoteCommandLevel(t *testing.T) {
+	_, args, _, err := parseRemoteCommand("level 3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(args, &got); err != nil {
+		t.Fatalf("аргументы не JSON: %v", err)
+	}
+	if n, ok := got["level"].(float64); !ok || int(n) != 3 {
+		t.Fatalf("level=%v, ждали число 3", got["level"])
+	}
+	_, args, _, err = parseRemoteCommand("/level")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var query map[string]any
+	if err := json.Unmarshal(args, &query); err != nil {
+		t.Fatalf("аргументы не JSON: %v", err)
+	}
+	if _, ok := query["level"]; ok {
+		t.Fatalf("без числа уровень не должен передаваться: %s", args)
+	}
+}
+
+// Уровень политики гостя — такая же команда оператора, как run: повышение
+// подтверждается, понижение применяется сразу, вне 1..3 — отказ. Раньше L3
+// удалённо был недостижим, и «вне списка» оставалось отказом навсегда.
+func TestRemoteLevelCommand(t *testing.T) {
+	prev := currentLevel
+	t.Cleanup(func() { currentLevel = prev })
+	currentLevel = L2Fix
+
+	// Без аргумента — вопрос «какой уровень», подтверждения не требует.
+	res := remoteExec(remoteCmd{Kind: "level"})
+	if !res.ok || res.needsApproval || !strings.Contains(res.out, "L2") {
+		t.Fatalf("запрос уровня: %+v", res)
+	}
+
+	// Повышение до L3 без approved — ждёт подтверждения, уровень прежний.
+	if res := remoteExec(remoteCmd{Kind: "level", Args: remoteRawArgs(map[string]any{"level": 3})}); !res.needsApproval || res.ok || currentLevel != L2Fix {
+		t.Fatalf("повышение без подтверждения: %+v level=%d", res, currentLevel)
+	}
+	// С approved — применяется, и гость это печатает.
+	res = remoteExec(remoteCmd{Kind: "level", Approved: true, Args: remoteRawArgs(map[string]any{"level": 3})})
+	if !res.ok || currentLevel != L3Admin || !strings.Contains(res.out, "L3") {
+		t.Fatalf("повышение с подтверждением: %+v level=%d", res, currentLevel)
+	}
+	// Понижение — сразу: сужение доступа подтверждать незачем.
+	if res := remoteExec(remoteCmd{Kind: "level", Args: remoteRawArgs(map[string]any{"level": 1})}); !res.ok || currentLevel != L1Read {
+		t.Fatalf("понижение: %+v level=%d", res, currentLevel)
+	}
+	// Вне 1..3 — отказ, уровень не меняется.
+	if res := remoteExec(remoteCmd{Kind: "level", Approved: true, Args: remoteRawArgs(map[string]any{"level": 5})}); res.ok || currentLevel != L1Read {
+		t.Fatalf("уровень 5 принят: %+v level=%d", res, currentLevel)
+	}
+}
+
+// Политика «подтверждение каждой команды»: на L2 незнакомая команда не
+// отсекается белым списком, а спрашивает y/n; опасная на L3 — тоже без
+// подтверждения не исполняется.
+func TestRemotePolicyConfirmInsteadOfList(t *testing.T) {
+	prev := currentLevel
+	t.Cleanup(func() { currentLevel = prev })
+
+	currentLevel = L2Fix
+	if res := remoteExec(remoteCmd{Kind: "run", Args: remoteRawArgs(map[string]any{"command": "mycustomtool --scan --deep"})}); !res.needsApproval {
+		t.Fatalf("незнакомая команда на L2 должна ждать подтверждения, а не отказывать: %+v", res)
+	}
+	currentLevel = L3Admin
+	if res := remoteExec(remoteCmd{Kind: "run", Args: remoteRawArgs(map[string]any{"command": "wevtutil cl System"})}); !res.needsApproval {
+		t.Fatalf("опасное на L3 должно ждать подтверждения: %+v", res)
 	}
 }
 

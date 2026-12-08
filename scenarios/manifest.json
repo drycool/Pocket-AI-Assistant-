@@ -1,7 +1,7 @@
 {
   "guest_exe": {
     "name": "fastagent.exe",
-    "size": 6962688,
-    "sha256": "7c03a7ee5f0a326baf5f4ac3cef605bffbd232267b93634456a498148e32724e"
+    "size": 6967296,
+    "sha256": "d0ca6986829fdd241cdba0a4afac24d6448c159d54a8ef5c62b12aa32d161abe"
   }
 }

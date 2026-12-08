@@ -45,13 +45,13 @@ func TestGuardBlocksRepeatedRefusal(t *testing.T) {
 	g := newCommandGuard()
 	cmd := "bcdboot C:\\Windows /f UEFI"
 
-	if stop, _ := g.refused(cmd, "нет в белом списке уровня L1 (нужен L3)"); stop {
+	if stop, _ := g.refused(cmd, "вне уровня L1: изменение выполняется с L2 и только с подтверждением оператора"); stop {
 		t.Fatal("остановка на первом отказе — рано")
 	}
 	if blocked, _ := g.check(cmd); blocked {
 		t.Fatal("после одного отказа команда ещё допустима (вариация)")
 	}
-	if stop, _ := g.refused(cmd, "нет в белом списке уровня L1 (нужен L3)"); stop {
+	if stop, _ := g.refused(cmd, "вне уровня L1: изменение выполняется с L2 и только с подтверждением оператора"); stop {
 		t.Fatal("два разных отказа — ещё не серия из трёх")
 	}
 	blocked, note := g.check(cmd)
@@ -81,7 +81,7 @@ func TestGuardOperatorCancelDoesNotCount(t *testing.T) {
 
 	g.refused("wevtutil cl System", "запрещена политикой уровня L2")
 	g.refused(cmd, "оператор отказался") // серия прервана человеком
-	if stop, _ := g.refused("diskpart", "нет в белом списке уровня L1 (нужен L3)"); stop {
+	if stop, _ := g.refused("diskpart", "вне уровня L1: изменение выполняется с L2 и только с подтверждением оператора"); stop {
 		t.Fatal("серия не должна продолжаться после отказа оператора")
 	}
 }
@@ -117,8 +117,8 @@ func TestGuardStopsAfterStreak(t *testing.T) {
 func TestGuardReset(t *testing.T) {
 	g := newCommandGuard()
 	cmd := "bcdboot C:\\Windows /f UEFI"
-	g.refused(cmd, "нет в белом списке уровня L1 (нужен L3)")
-	g.refused(cmd, "нет в белом списке уровня L1 (нужен L3)")
+	g.refused(cmd, "вне уровня L1: изменение выполняется с L2 и только с подтверждением оператора")
+	g.refused(cmd, "вне уровня L1: изменение выполняется с L2 и только с подтверждением оператора")
 	if blocked, _ := g.check(cmd); !blocked {
 		t.Fatal("подготовка теста: команда должна быть заблокирована")
 	}
@@ -156,13 +156,19 @@ func TestSystemPromptNamesLevelLever(t *testing.T) {
 	if p := systemPromptBase(); !strings.Contains(p, "/level") || !strings.Contains(p, "L1") {
 		t.Errorf("в промпте нет рычага уровня (/level) или текущего уровня L1")
 	}
-	for _, cmd := range []string{"bcdedit /enum all", "mycustomtool --scan --deep"} {
-		res := handleCommand(nil, Config{}, cmd)
+	// Политика «подтверждение каждой команды»: изменение поднимают до L2 (и оно
+	// там подтверждается), опасное — только до L3. Отказ обязан называть рычаг,
+	// иначе модель просит «перезапуск от администратора» вместо /level.
+	for _, c := range []struct{ cmd, lever string }{
+		{"bcdedit /enum all", "/level 3"},
+		{"mycustomtool --scan --deep", "/level 2"},
+	} {
+		res := handleCommand(nil, Config{}, c.cmd)
 		if res.handled {
-			t.Fatalf("%q на L1 не должна выполняться", cmd)
+			t.Fatalf("%q на L1 не должна выполняться", c.cmd)
 		}
-		if !strings.Contains(res.note, "/level 3") {
-			t.Errorf("отказ по %q не называет /level 3: %q", cmd, res.note)
+		if !strings.Contains(res.note, c.lever) {
+			t.Errorf("отказ по %q не называет %s: %q", c.cmd, c.lever, res.note)
 		}
 	}
 }

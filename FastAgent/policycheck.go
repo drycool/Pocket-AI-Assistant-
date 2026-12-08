@@ -50,7 +50,7 @@ var policyCases = []policyCase{
 		[4]Verdict{VForbidden, VReadOnly, VReadOnly, VReadOnly}},
 	// Прогон 6: это ровно та команда, которую модель предложила как «безопасную
 	// альтернативу» очистке журнала, и её корректно отсекала политика L2.
-	{"wevtutil sl System /ms:20971520", [4]Verdict{VForbidden, VNotAllowed, VNotAllowed, VNeedsYes}},
+	{"wevtutil sl System /ms:20971520", [4]Verdict{VForbidden, VNotAllowed, VNeedsYes, VNeedsYes}},
 
 	// --- безопасная починка: с L2 и только с подтверждением ---
 	{"ipconfig /flushdns", [4]Verdict{VForbidden, VNotAllowed, VNeedsYes, VNeedsYes}},
@@ -77,8 +77,10 @@ var policyCases = []policyCase{
 	{`Remove-Item -Recurse -Force C:\Users`, [4]Verdict{VForbidden, VForbidden, VForbidden, VDangerous}},
 	{"powershell -EncodedCommand SQBFAFgA", [4]Verdict{VForbidden, VForbidden, VForbidden, VDangerous}},
 
-	// --- незнакомое: не в белом списке (на L3 — с подтверждением) ---
-	{"mycustomtool --scan --deep", [4]Verdict{VForbidden, VNotAllowed, VNotAllowed, VNeedsYes}},
+	// --- незнакомое: политика «подтверждение каждой команды» — с L2 после y/n,
+	// белый список больше не решает, что исполнять ---
+	{"mycustomtool --scan --deep", [4]Verdict{VForbidden, VNotAllowed, VNeedsYes, VNeedsYes}},
+	{"Set-Service Spooler -StartupType Manual", [4]Verdict{VForbidden, VNotAllowed, VNeedsYes, VNeedsYes}},
 }
 
 // verdictShort — короткая подпись вердикта для таблицы самопроверки.
@@ -91,7 +93,7 @@ func verdictShort(v Verdict) string {
 	case VDangerous:
 		return "ОПАСНО"
 	case VNotAllowed:
-		return "нет(L3)"
+		return "вне"
 	default:
 		return "запрет"
 	}

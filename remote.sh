@@ -211,11 +211,29 @@ cmd_new() {
 }
 
 
+# cmd_attach — войти в сессию, которую открыл сам гость (пункт [8] на его
+# машине): list — выбрать из списка ждущих, <код> — по коду с его экрана.
+# Отдельная команда, потому что `new` создаёт НОВУЮ сессию и код с экрана
+# гостя к ней не подходит: пара не склеится, и это выглядит как «не работает».
+cmd_attach() {
+  local e s t target="${1:-list}"
+  target="$(printf '%s' "$target" | tr 'A-Z' 'a-z')"
+  if [[ "$target" != "list" && "$target" != "auto" && ! "$target" =~ ^[0-9a-f]{6}$ ]]; then
+    die "attach: нужен «list» или код из 6 hex-символов с экрана гостя, а не «$1»"
+  fi
+  e="$(exe)"; s="$(secret)"; t="$(ticket_exe)"
+  start_broker >/dev/null
+  exec "$e" -remote "$target" -broker-url "$URL" -broker-secret "$s" \
+      -ticket-exe "$t" -memory-dir "${MEMORY_DIR:-$HOME/memory}"
+}
+
 usage() {
   cat <<'EOF'
 Удалённая диагностика одной командой.
 
   ./remote.sh            брокер (если не запущен) + меню оператора
+  ./remote.sh list       войти в сессию, открытую самим гостем (выбор из списка)
+  ./remote.sh attach <код>   то же по 6 символам с экрана гостя (напр. a079de)
   ./remote.sh status     что запущено, где секрет, последний файл-билет
   ./remote.sh stop       остановить брокер
   ./remote.sh log [N]    хвост журнала брокера (по умолчанию 40 строк)
@@ -233,6 +251,8 @@ EOF
 
 case "${1:-new}" in
   new)      shift || true; cmd_new "$@" ;;
+  list)     cmd_attach list ;;
+  attach)   shift || true; cmd_attach "${1:-list}" ;;
   status)   cmd_status ;;
   stop)     cmd_stop ;;
   log)      tail -n "${2:-40}" "$BROKER_LOG" ;;

@@ -16,6 +16,9 @@ TCP-подключение — в том числе от `ollama --version`, п�
 (GET /, /api/version, /api/tags, /api/ps, /v1/models, /health*, /status,
 /metrics, HEAD/OPTIONS, пустое TCP-соединение) ретранслируются без
 пробуждения; если gpu2 спит, клиент сразу получает 503 с пояснением.
+08.12.2026: к служебным добавлены балансовые ручки, которые каждые 5 с
+дёргает плагин dsh-api-dashboard (/v1/dashboard/billing/*, /api/user/self):
+они не инференс, а будили gpu2 из S3 по кругу.
 
 Безопасность:
   - по умолчанию слушает только 127.0.0.1 (LISTEN_HOSTS). Раньше слушал
@@ -159,6 +162,22 @@ NO_WAKE_PATHS = {
     "/favicon.ico",
 }
 
+# 08.12.2026: плагин dsh-api-dashboard опрашивает «баланс» провайдера
+# `ollama` (его baseURL — этот шлюз) каждые 5 с. Для плагина LAN-адрес — не
+# официальный домен, поэтому провайдер считается релеем и плагин перебирает
+# балансовые ручки: /v1/dashboard/billing/subscription, /api/user/self и т.п.
+# Это не инференс, но шлюз считал их «запросом за инференсом» и будил gpu2 из
+# S3 каждые ~5,4 мин (16 серий WoL за 3 часа, 319 опросов за 15 минут; машина
+# спала 12–26 с из каждого цикла). Конечные сегменты, а не точные пути:
+# baseURL провайдера уже оканчивается на /v1, поэтому настоящий путь приходит
+# как /v1/v1/dashboard/billing/subscription.
+NO_WAKE_SUFFIXES = (
+    "/dashboard/billing/subscription",
+    "/dashboard/billing/credit_grants",
+    "/dashboard/billing/usage",
+    "/api/user/self",
+)
+
 
 def request_target(head_bytes):
     """(метод, путь без query) из первой строки HTTP-запроса; ('', '') если пусто."""
@@ -183,6 +202,8 @@ def wake_needed(method, path):
     if method in ("HEAD", "OPTIONS"):
         return False          # заголовочные пробы
     if path in NO_WAKE_PATHS or path.startswith("/health"):
+        return False
+    if path.endswith(NO_WAKE_SUFFIXES):
         return False
     return True
 

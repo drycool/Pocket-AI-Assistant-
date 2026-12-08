@@ -428,18 +428,67 @@ var (
 	chatScenario *scenario
 )
 
+// kitRootFrom — корень комплекта: каталог, рядом с которым лежит Data/ с
+// конфигом (или образец конфига). Порядок кандидатов покрывает обе раскладки
+// флешки:
+//
+//	плоская:    E:\admin-stick\fastagent.exe   (exe рядом с Data\)
+//	репозиторий: <root>\FastAgent\fastagent.exe (exe в подкаталоге)
+//	ярлык:      exe в другом месте, рабочий каталог — корень комплекта
+//
+// Дефект полевого прогона 08.12.2026: код брал только Dir(Dir(exe)), а для
+// плоской раскладки это КОРЕНЬ ДИСКА (E:\). Агент искал E:\Data\config.fast.json,
+// не находил, стартовал без провайдеров, и весь полевой тест падал на
+// «[ERROR] В конфиге нет провайдеров» — при том что doctor показывал 11 OK:
+// он проверял наличие файлов, но не то, что агент их находит.
+// Возвращает "" — признаков комплекта нет.
+func kitRootFrom(exeDir, wd string) string {
+	cands := []string{exeDir, filepath.Dir(exeDir)}
+	if wd != "" {
+		cands = append(cands, wd)
+	}
+	for _, c := range cands {
+		if c == "" || c == "." {
+			continue
+		}
+		if isKitRoot(c) {
+			return c
+		}
+	}
+	return ""
+}
+
+// isKitRoot — в каталоге есть признаки комплекта. Проверяем конфиг, а не
+// просто каталог Data: каталог Data агент создаёт себе сам, и если считать его
+// признаком, первый неудачный запуск навсегда закреплял неверный корень
+// (именно так E:\Data появился на флешке и следующие запуски уже не могли
+// исправиться).
+func isKitRoot(dir string) bool {
+	for _, rel := range []string{
+		filepath.Join("Data", "config.fast.json"),
+		filepath.Join("Data", "config.example.json"),
+		filepath.Join("Data", "config.fast.example.json"),
+		"config.fast.example.json",
+	} {
+		if st, err := os.Stat(filepath.Join(dir, rel)); err == nil && !st.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
 func initPaths() {
 	exe, err := os.Executable()
 	if err != nil {
 		exe, _ = filepath.Abs(".")
 	}
-	baseDir = filepath.Dir(filepath.Dir(exe))
-	if _, err := os.Stat(filepath.Join(baseDir, "Data")); err != nil {
-		// запуск не со флешки (например, из /tmp при отладке)
-		baseDir, _ = filepath.Abs(".")
-		if _, err := os.Stat(filepath.Join(baseDir, "Data")); err != nil {
-			baseDir = filepath.Dir(filepath.Dir(exe))
-		}
+	exeDir := filepath.Dir(exe)
+	wd, _ := os.Getwd()
+	if root := kitRootFrom(exeDir, wd); root != "" {
+		baseDir = root
+	} else {
+		// запуск не со флешки (например, из /tmp при отладке): Data рядом с exe
+		baseDir = exeDir
 	}
 	dataDir = filepath.Join(baseDir, "Data")
 	sessionsDir = filepath.Join(dataDir, "sessions-fast")
@@ -1131,6 +1180,8 @@ func main() {
 	portFlag := flag.Int("port", 8888, "порт встроенного сервера (--serve)")
 	tokenFlag := flag.String("token", "", "токен доступа к встроенному серверу (без него — только localhost)")
 	askFlag := flag.String("ask", "", "задать один вопрос, выполнить инструменты и выйти (без REPL)")
+	pathsFlag := flag.Bool("paths", false,
+		"показать, где агент ищет Data/ и config.fast.json, и выйти (проверка доктора и поля)")
 	brokerFlag := flag.Bool("broker", false,
 		"запустить брокер удалённой диагностики (этап R1: гость звонит сюда, оператор держит ключи)")
 	brokerAddr := flag.String("broker-addr", "127.0.0.1:8866", "адрес брокера host:port (--broker)")
@@ -1168,6 +1219,21 @@ func main() {
 	if *cfgFlag != "" {
 		configFile = *cfgFlag
 		actionsLog = filepath.Join(logsDir, "actions_"+time.Now().Format("2006-01-02")+".log")
+	}
+	if *pathsFlag {
+		// Печатается до чтения конфига и без обращения к модели: доктор и полевой
+		// тест должны видеть, куда агент смотрит, ещё до вопроса о ключе.
+		ensureUTF8Console()
+		cfgThere := "no"
+		if st, err := os.Stat(configFile); err == nil && !st.IsDir() {
+			cfgThere = "yes"
+		}
+		fmt.Printf("base=%s\ndata=%s\nconfig=%s\nconfig_exists=%s\n",
+			baseDir, dataDir, configFile, cfgThere)
+		if cfgThere == "no" {
+			os.Exit(3)
+		}
+		os.Exit(0)
 	}
 	cfg = loadConfig()
 	sessionCfg = cfg

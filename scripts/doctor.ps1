@@ -4,7 +4,8 @@
 # Проверяет: (1) скорость чтения флешки, (2) доступность провайдеров из конфига,
 # (3) ограничения гостевой системы (файрвол/прокси/RestrictRun/AppLocker),
 # (4) целостность комплекта по SHA256SUMS, (5) локаль и кодировку консоли,
-# (6) переводы строк лаунчеров (CRLF) - на LF-батнике cmd.exe съезжает по смещению.
+# (6) переводы строк лаунчеров (CRLF) - на LF-батнике cmd.exe съезжает по смещению,
+# (7) совпадает ли путь к Data\ у агента с корнем комплекта (-paths).
 #
 # Запускается из bin\doctor.bat. Код возврата: 0 - можно работать, 1 - есть
 # критичное (агент, скорее всего, не заработает), 2 - не найден комплект.
@@ -103,6 +104,53 @@ if ($badEol.Count -gt 0) {
         "Пересобрать комплект на рабочей машине: bash scripts/fix-eol.sh && bash scripts/make-fieldkit.sh"
 } else {
     Write-Item "OK" "Переводы строк: START.bat и лаунчеры в CRLF (cmd.exe читает без сдвига)" "" ""
+}
+
+# ---------------------------------------------------------------------------
+# 2b. Находит ли САМ агент свой Data\. Проверяем не наличие файлов в комплекте,
+#     а путь, который вычислит fastagent.exe (-paths). Дефект 08.12.2026:
+#     доктор показывал 11 OK, а агент искал конфиг на уровень выше (для плоской
+#     раскладки Dir(Dir(exe)) = корень диска) и полевой тест падал целиком на
+#     «[ERROR] В конфиге нет провайдеров». Наличие файла и находка файла —
+#     разные вещи; доктор обязан проверять второе.
+# ---------------------------------------------------------------------------
+$agentExe = Join-Path $Root "fastagent.exe"
+if (-not (Test-Path $agentExe)) { $agentExe = Join-Path $Root "FastAgent\fastagent.exe" }
+if (-not (Test-Path $agentExe)) {
+    Write-Item "FAIL" "Агент не найден: fastagent.exe" `
+        "Пути агента проверить нечем" `
+        "Пересоберите комплект на рабочей машине: bash scripts/build-fast-agent.sh fast"
+} else {
+    $pathsOut = @(& $agentExe -paths 2>&1)
+    $agentData = ""
+    $cfgThere = ""
+    foreach ($line in $pathsOut) {
+        $s = ([string]$line).Trim()
+        if ($s.StartsWith("data=")) { $agentData = $s.Substring(5) }
+        if ($s.StartsWith("config_exists=")) { $cfgThere = $s.Substring(14) }
+    }
+    $wantData = (Join-Path $Root "Data")
+    $normAgent = ""
+    $normWant = ""
+    if ($agentData) {
+        try { $normAgent = [System.IO.Path]::GetFullPath($agentData).TrimEnd('\') } catch { $normAgent = "" }
+        try { $normWant = [System.IO.Path]::GetFullPath($wantData).TrimEnd('\') } catch { $normWant = "" }
+    }
+    if (-not $agentData) {
+        Write-Item "WARN" "Пути агента: -paths не ответил" `
+            "Похоже, на флешке старый fastagent.exe без флага -paths" `
+            "Пересоберите комплект: bash scripts/build-fast-agent.sh fast"
+    } elseif ($normAgent -ne $normWant) {
+        Write-Item "FAIL" "Агент ищет Data в другом месте: $agentData" `
+            "Ожидалось: $wantData. Корень комплекта вычислен от неверного уровня каталогов (дефект 08.12.2026)" `
+            "Пересоберите комплект: bash scripts/build-fast-agent.sh fast && bash scripts/sync-flash.sh"
+    } elseif ($cfgThere -ne "yes") {
+        Write-Item "FAIL" "Агент смотрит в $agentData, но config.fast.json там нет" `
+            "Без конфига агент стартует без провайдеров" `
+            "Скопируйте config.fast.example.json в Data\config.fast.json и вставьте ключ"
+    } else {
+        Write-Item "OK" "Пути агента: Data\ найден от exe ($agentData)" "" ""
+    }
 }
 
 # ---------------------------------------------------------------------------

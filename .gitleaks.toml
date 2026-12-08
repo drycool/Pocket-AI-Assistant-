@@ -1,0 +1,17 @@
+# gitleaks: что считать секретом в этом репозитории.
+#
+# Проверка: gitleaks detect --source . --log-opts="--all" --redact
+# Ожидаемый итог — «no leaks found».
+#
+# Единственные находки полного сканирования истории (08.12.2026) — синтетические
+# ключи-заглушки в юнит-тестах: они проверяют маскирование и распознавание
+# «похожего на ключ» текста и настоящими секретами не являются.
+# Реальные ключи в git не попадают: Data/config.fast.json, Data/config.json,
+# Data/config.public.json, Data/remote-secret.txt — в .gitignore.
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Синтетические ключи-заглушки в тестах распознавания секретов"
+paths = ['''FastAgent/(secrets|keyresolve)_test\.go''']

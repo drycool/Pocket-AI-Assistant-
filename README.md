@@ -37,7 +37,7 @@ admin-stick/
 │   ├── main.go         # поток, уровни L0–L3, политика, журнал, RAG, --serve
 │   ├── tools.go        # декларативные инструменты (read_file/grep/glob/write_file)
 │   ├── mcp.go          # MCP-клиент stdio (JSON-RPC 2.0), только L3
-│   ├── *_test.go       # 98 юнит-проверок (политика, кодировки, инструменты, MCP…)
+│   ├── *_test.go       # 231 проверка (политика, кодировки, инструменты, MCP…)
 │   ├── fastagent.exe   # сборка windows/amd64 (в git НЕ хранится, *.exe в .gitignore)
 │   ├── fastagent       # сборка linux/arm64 (для Pi5, тоже в .gitignore)
 │   ├── README.md       # подробная документация FastAgent
@@ -227,7 +227,7 @@ README и `RUN-FIELD-TEST.txt`, тесты и прогонщик, `SHA256SUMS.tx
 **Самопроверки на месте** (ничего не меняют, кроме журнала):
 
 ```bash
-fastagent.exe -policycheck                 # вердикты политики: 26/26 OK
+fastagent.exe -policycheck                 # вердикты политики: 31/31 OK
 fastagent.exe -level 2 -selftest           # путь политика→подтверждение→журнал: 6/6 OK
 fastagent.exe -level 1 -ask "Прочитай C:\Windows\win.ini инструментом read_file"
 ```

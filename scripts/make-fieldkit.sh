@@ -114,7 +114,7 @@ cat > "$KIT/README-FIRST.txt" <<EOF
 
 ЧТО ДОЛЖНО БЫТЬ (кратко)
 ------------------------
-- [policy]   30/30 OK
+- [policy]   31/31 OK
 - [selftest] три блока 6/6 OK (L0, L2, L3)
 - L1-tools:  [tool] read_file / file_glob_search / grep_search → OK, без y/n
 - L2-tools:  write_file → y → «записано N байт»; n → «оператор отказался»;

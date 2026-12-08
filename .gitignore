@@ -46,3 +46,6 @@ FieldKit/
 Data/logs/diag-*.md
 Data/logs/diag-*.pane.log
 Data/diag-session.env
+
+# Минимальный комплект для AnyDesk (пункт [8]) — собирается scripts/make-min-kit.sh
+dist/

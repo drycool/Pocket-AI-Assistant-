@@ -459,6 +459,16 @@ func (b *remoteBroker) handleOpen(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = decodeJSON(r, &req, 1<<13) // тело необязательно: гость может молчать
 	b.cleanup()
+	// Новый запуск с той же машины гасит прошлую сессию. Живой повод: окно
+	// клиента закрывают крестиком, и сессия висит до 2 часов, пока оператор
+	// смотрит на список «кто ждёт» и не понимает, кого из них выбирать.
+	// Идентичность — имя машины + пользователь: у двух разных людей на одном
+	// ПК она разная, а у двух тёзок на разных ПК совпасть может — тогда
+	// старую сессию тёзки закроет новая (оператор это увидит и подключится).
+	if closed := b.closeGuestSessions(req.Host, req.User); closed > 0 {
+		fmt.Fprintf(os.Stderr, "[open] %s / %s: закрыл прежних сессий %d\n",
+			clipRunes(req.Host, 40), clipRunes(req.User, 40), closed)
+	}
 	if b.guestSessions() >= remoteMaxGuestSessions {
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{
 			"error": "слишком много открытых гостевых сессий — подождите пару минут",
@@ -499,6 +509,37 @@ func (b *remoteBroker) guestSessions() int {
 		s.mu.Unlock()
 	}
 	return n
+}
+
+// closeGuestSessions закрывает прежние самодельные сессии этого же гостя и
+// возвращает число закрытых. Ограничение «та же машина и тот же пользователь»
+// намеренное: код сессии никуда не передавался, и закрывать чужие сессии —
+// не право брокера. Гость, который ушёл спать с открытым окном, остаётся
+// висеть до TTL — но следующий запуск его вычистит.
+func (b *remoteBroker) closeGuestSessions(host, user string) int {
+	if host == "" && user == "" {
+		return 0
+	}
+	var victims []*remoteSession
+	b.mu.Lock()
+	for _, s := range b.sessions {
+		if !s.guestMade {
+			continue
+		}
+		s.mu.Lock()
+		if !s.closed && s.host == host && s.user == user {
+			s.closed = true
+			victims = append(victims, s)
+		}
+		s.mu.Unlock()
+	}
+	b.mu.Unlock()
+	// События — после снятия замков: pushEvent не блокируется, но слать его
+	// под b.mu значило бы держать брокер ради чужого канала.
+	for _, s := range victims {
+		s.pushEvent(remoteEvent{Type: "closed"})
+	}
+	return len(victims)
 }
 
 // handleList — оператору: кто ждёт подключения. Список заменяет передачу кода:

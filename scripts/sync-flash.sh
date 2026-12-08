@@ -37,6 +37,7 @@ K="$ROOT/FieldKit"
 # --- корень флешки: бинарники, сценарии, документы, тесты ---
 rsync -a --delete "$K/scenarios/" "$M/scenarios/"
 rsync -a --delete "$K/tests/" "$M/tests/"
+rsync -a --delete "$K/anydesk/" "$M/anydesk/"
 rsync -a "$K"/fastagent.exe "$K"/fastagent-linux-* "$K"/config.fast.example.json \
          "$K"/*.md "$K"/RUN-*.txt "$K"/README-FIRST.txt "$K"/START.bat "$K"/SHA256SUMS.txt "$M/"
 rsync -a "$K/scripts/field-test-fastagent.bat" "$M/scripts/"

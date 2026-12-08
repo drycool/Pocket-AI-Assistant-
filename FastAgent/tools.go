@@ -877,6 +877,15 @@ func clipRunes(s string, n int) string {
 type turnOptions struct {
 	reader   lineReader // nil — подтверждения невозможны
 	maxSteps int
+
+	// exec — кому исполнять вызов инструмента. nil — локально (runTool).
+	// Удалённый чат подменяет его гостевой машиной: голова здесь, руки там,
+	// поэтому один и тот же цикл работает и на своём ПК, и на чужом.
+	exec func(ToolCall) toolResult
+
+	// tools — свой список деклараций вместо уровня доступа. Нужен удалённому
+	// чату: там доступно только чтение, независимо от локального уровня.
+	tools []ToolDef
 }
 
 // runAgentTurn — один ход диалога с инструментами. Возвращает историю с
@@ -886,7 +895,10 @@ func runAgentTurn(cfg Config, history []Message, opt turnOptions) ([]Message, st
 	if opt.maxSteps <= 0 {
 		opt.maxSteps = 6
 	}
-	tools := toolDefsForLevel(currentLevel)
+	tools := opt.tools
+	if tools == nil {
+		tools = toolDefsForLevel(currentLevel)
+	}
 	seen := map[string]int{}
 	var answer string
 	var provider Provider
@@ -918,6 +930,8 @@ func runAgentTurn(cfg Config, history []Message, opt turnOptions) ([]Message, st
 				res = toolResult{ID: call.ID, Name: call.Function.Name,
 					Note: "повторный вызов с теми же аргументами отклонён: результат уже есть выше"}
 				fmt.Printf("\n[tool] %s — повтор отклонён\n", call.Function.Name)
+			} else if opt.exec != nil {
+				res = opt.exec(call)
 			} else {
 				res = runTool(call, opt.reader)
 			}

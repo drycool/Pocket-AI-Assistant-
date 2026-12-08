@@ -31,6 +31,36 @@ var remoteClient = &http.Client{Timeout: 45 * time.Second}
 
 var reRemoteTicket = regexp.MustCompile(`(?i)fastagent[-_]([0-9a-f]{6})`)
 
+// remoteLinkFromName — минимальный комплект: клиент получает ОДИН файл и
+// запускает его двойным щелчком. Имя fastagent-link.exe — это и есть команда
+// «я гость, сессию открываю сам»: набирать нечего, ошибиться негде.
+func remoteLinkFromName(argv0 string) bool {
+	base := strings.ToLower(strings.TrimSuffix(filepath.Base(argv0), filepath.Ext(argv0)))
+	switch base {
+	case "fastagent-link", "fastagent-remote", "fastagent-guest", "fastagent-min":
+		return true
+	}
+	return strings.HasSuffix(base, "-link") || strings.HasSuffix(base, "_link")
+}
+
+// linkClose — гость закрывает свою сессию (крестик окна, Ctrl+C, выключение
+// сеанса). Отдельный клиент с коротким таймаутом: обработчик закрытия окна
+// живёт секунды, и ждать 45 с там нельзя.
+func linkClose(base, guest string) {
+	req, err := http.NewRequest(http.MethodPost, base+"/fa/close", bytes.NewReader([]byte("{}")))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Authorization", "Bearer "+guest)
+	req.Header.Set("Content-Type", "application/json")
+	cl := &http.Client{Timeout: 3 * time.Second}
+	resp, err := cl.Do(req)
+	if err != nil {
+		return
+	}
+	resp.Body.Close()
+}
+
 // remoteCodeFromExe — код из имени файла; пусто, если не нашёлся.
 func remoteCodeFromExe(argv0 string) string {
 	base := filepath.Base(argv0)
@@ -93,6 +123,11 @@ func runLink(cfg Config, brokerURL string) int {
 		}
 	}
 	key := remoteDeriveKey(code, guest)
+	// Закрытие окна клиента = закрытие сессии. Иначе брокер держит её до TTL,
+	// а оператор ждёт гостя, которого уже нет. Ctrl+C, крестик окна и
+	// выключение сеанса ловятся здесь (см. remote_close_windows.go и
+	// remote_close_unix.go).
+	installCloseHandler(func() { linkClose(base, guest) })
 	// R2: удалённо — не выше L2 (L3 остаётся физическому присутствию), кроме
 	// одного случая: в конфиге гостя стоит full_access, то есть владелец машины
 	// дал явное согласие на полный доступ. Тогда сессия остаётся на L3, а
@@ -128,7 +163,9 @@ func runLink(cfg Config, brokerURL string) int {
 		if perr != nil {
 			if errors.Is(perr, errRemoteClosed) {
 				fmt.Println()
-				fmt.Println("  Готово. Оператор завершил сессию — закройте это окно.")
+				fmt.Println("  Готово. Сессия закрыта: оператор завершил её или вы запустили")
+				fmt.Println("  программу повторно (прежняя сессия с этой машины гасится).")
+				fmt.Println("  Это окно можно закрыть.")
 				return 0
 			}
 			fmt.Printf("  Связь прервалась, переподключаюсь через %s…\n", backoff)
@@ -658,7 +695,16 @@ func linkJournal(args map[string]any) (string, int) {
 // адрес дальше используется для pair/poll/result, иначе цикл гостя уходит в
 // «связь прервалась».
 func linkOpenAt(base string) (used, code, guest string, err error) {
-	name, host, user := guestIdentity()
+	name, host, user := guestIdentityFn()
+	return linkOpenWithIdentity(base, name, host, user)
+}
+
+// guestIdentityFn — чем гость называет себя брокеру. Переменная, а не прямой
+// вызов: тесты поднимают несколько «гостей» в одном процессе, а в живом
+// прогоне это имя машины и пользователь (см. closeGuestSessions на брокере).
+var guestIdentityFn = guestIdentity
+
+func linkOpenWithIdentity(base, name, host, user string) (used, code, guest string, err error) {
 	body, _ := json.Marshal(map[string]string{"name": name, "host": host, "user": user})
 	type openResp struct {
 		Code       string `json:"code"`

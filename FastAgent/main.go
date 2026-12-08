@@ -1263,6 +1263,14 @@ func main() {
 		*linkFlag = true
 		fmt.Println("[i] Имя файла содержит код сессии — режим гостя (-link).")
 	}
+	// Минимальный комплект для AnyDesk: ОДИН файл fastagent-link.exe, клиент
+	// запускает его двойным щелчком, имя файла и есть команда «я гость».
+	// Без этого двойной щелчок открывал локальный чат — и пункт [8] «не работал».
+	if !*linkFlag && *remoteFlag == "" && !*brokerFlag && !*serveFlag &&
+		!*policyFlag && !*selfTestFlag && !*diagFlag && remoteLinkFromName(os.Args[0]) {
+		*linkFlag = true
+		fmt.Println("[i] Имя файла задаёт режим гостя: открываю сессию сам (fastagent-link.exe).")
+	}
 	if *brokerFlag {
 		// Брокер — это реле: модель и ключи не нужны, конфиг тоже.
 		ensureUTF8Console()
@@ -1763,6 +1771,11 @@ func systemPrompt() string {
 	}
 	// Проверенные действия едут вместе с кейсом: на госте памяти Jev нет.
 	base += scenarioContext()
+	// Удалённый чат: «ты работаешь на компьютере клиента» — без этого модель
+	// читает локальные пути и уверена, что файлы уже перед ней.
+	if remoteChatContext != "" {
+		base += " " + remoteChatContext
+	}
 	return base
 }
 

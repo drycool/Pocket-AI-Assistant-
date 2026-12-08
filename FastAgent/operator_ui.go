@@ -52,6 +52,9 @@ type opState struct {
 	unsafe      string
 	results     []checkResult
 	fixesDone   []string
+	// remoteClosed — гость закрыл сессию (окно/сеть): следующий шаг не должен
+	// уходить в пустоту и ждать таймаут. Ставится чатом в remote_agent.go.
+	remoteClosed bool
 }
 
 // runOperatorUI — точка входа после пары. Возвращает код выхода консоли.
@@ -116,6 +119,8 @@ func runOperatorUI(cfg Config, base, secret, code string, key []byte, events <-c
 			return opQuit(st)
 		case "6":
 			opScenarios(st)
+		case "7":
+			opAgent(st)
 		case "", "?":
 			// пустая строка — перепечатать меню
 		default:
@@ -141,6 +146,9 @@ func opPrintMenu(st *opState) {
 	if len(scenarioCatalog()) > 1 {
 		fmt.Println(" 6  Сценарий: раздел и кейс (сейчас: " + st.scenarioName() + ")")
 	}
+	// Чат — не регламент, поэтому без обязательного блока: голова нужна
+	// оператору сразу, а все изменения на госте всё равно идут через y/n.
+	fmt.Println(" 7  Агент: чат с удалённым ПК (workspace — гость)")
 }
 
 // scenarioName — короткая подпись текущего регламента для меню.

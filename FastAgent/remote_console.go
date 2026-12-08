@@ -273,7 +273,7 @@ func remoteWaitFor(events <-chan remoteEvent, id string, kind string) (remoteRes
 // «нужно подтверждение», спросить ОПЕРАТОРА здесь и повторить с approved=true.
 // Подпись пересчитывается: approved входит в каноническую строку, поэтому
 // «дописать» подтверждение по дороге нельзя.
-func remoteSubmit(reader *bufio.Reader, base, secret, code string, key []byte, kind string, args json.RawMessage, events <-chan remoteEvent) (remoteResult, bool) {
+func remoteSubmit(reader lineReader, base, secret, code string, key []byte, kind string, args json.RawMessage, events <-chan remoteEvent) (remoteResult, bool) {
 	id, err := remoteSendCmd(base, secret, code, key, kind, args, false)
 	if err != nil {
 		fmt.Printf("[ERROR] команда не отправлена: %v\n", err)

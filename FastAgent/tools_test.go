@@ -511,3 +511,55 @@ func TestFileGlobSearchПутьВМакске(t *testing.T) {
 		t.Fatalf("маску без пути трогать нельзя: %q", mask)
 	}
 }
+
+// Хук исполнения: удалённый чат подменяет не модель и не историю, а только
+// место, где вызов инструмента выполняется. Здесь проверяем ровно это:
+// локальный файл не читается, результат приходит из переданной функции.
+func TestRunAgentTurnUsesExecHook(t *testing.T) {
+	step := 0
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		step++
+		if step == 1 {
+			_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"","tool_calls":[`+
+				`{"id":"c1","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"/no/such/file\"}"}}]},`+
+				`"finish_reason":"tool_calls"}]}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"готово"},"finish_reason":"stop"}]}`)
+	}))
+	defer up.Close()
+
+	old := currentLevel
+	currentLevel = L1Read
+	defer func() { currentLevel = old }()
+
+	cfg := defaultConfig()
+	cfg.Stream = false
+	cfg.Providers = []Provider{{Name: "stub", BaseURL: up.URL, APIKey: "k", Model: "m"}}
+
+	hookCalls := 0
+	hook := func(call ToolCall) toolResult {
+		hookCalls++
+		if call.Function.Name != "read_file" {
+			t.Fatalf("хук получил %q", call.Function.Name)
+		}
+		return toolResult{ID: call.ID, Name: call.Function.Name, OK: true, Out: "гостевой-маркер"}
+	}
+	history := []Message{{Role: "user", Content: "прочитай"}}
+	history, _, _, _, err := runAgentTurn(cfg, history, turnOptions{maxSteps: 2, exec: hook, tools: remoteChatTools()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hookCalls != 1 {
+		t.Fatalf("хук вызван %d раз, ждали 1", hookCalls)
+	}
+	found := false
+	for _, m := range history {
+		if m.Role == "tool" && strings.Contains(m.Content, "гостевой-маркер") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("результат хука не попал в историю: %#v", history)
+	}
+}

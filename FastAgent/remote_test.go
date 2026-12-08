@@ -12,6 +12,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -904,14 +905,85 @@ func TestGuestOpenToleratesPublicFaSuffix(t *testing.T) {
 func TestGuestSessionsCapped(t *testing.T) {
 	_, srv := newTestBroker(t, "", "")
 	t.Cleanup(srv.CloseClientConnections)
+	// Каждая сессия — «своя машина»: иначе новый запуск по правилу замены
+	// гасил бы предыдущую (см. TestGuestOpenReplacesPreviousSession), и до
+	// предела дело не дошло бы.
+	prev := guestIdentityFn
+	t.Cleanup(func() { guestIdentityFn = prev })
 	for i := 0; i < remoteMaxGuestSessions; i++ {
+		name := fmt.Sprintf("guest-%02d", i)
+		guestIdentityFn = func() (string, string, string) { return name, name, "user" }
 		if _, _, err := linkOpen(srv.URL); err != nil {
 			t.Fatalf("сессия %d: %v", i, err)
 		}
 	}
+	guestIdentityFn = func() (string, string, string) { return "guest-over", "guest-over", "user" }
 	// Открытая ручка не должна позволять забивать память без предела.
 	if _, _, err := linkOpen(srv.URL); err == nil {
 		t.Fatal("предел гостевых сессий не сработал")
+	}
+}
+
+// Повторный запуск программы на той же машине гасит прежнюю сессию: иначе
+// закрытое крестиком окно оставляет «ждущего гостя», которого уже нет.
+func TestGuestOpenReplacesPreviousSession(t *testing.T) {
+	b, srv := newTestBroker(t, "", "")
+	t.Cleanup(srv.CloseClientConnections)
+	prev := guestIdentityFn
+	t.Cleanup(func() { guestIdentityFn = prev })
+	guestIdentityFn = func() (string, string, string) { return "PC / User", "PC", "User" }
+
+	first, g1, err := linkOpen(srv.URL)
+	if err != nil {
+		t.Fatalf("первый запуск: %v", err)
+	}
+	second, _, err := linkOpen(srv.URL)
+	if err != nil {
+		t.Fatalf("второй запуск: %v", err)
+	}
+	if first == second {
+		t.Fatal("второй запуск получил тот же код сессии")
+	}
+	if _, err := linkPoll(srv.URL, g1); err == nil {
+		t.Fatal("прежняя сессия продолжает отдавать команды после перезапуска")
+	}
+	if n := b.guestSessions(); n != 1 {
+		t.Fatalf("живых гостевых сессий %d, ждали 1", n)
+	}
+}
+
+// Гость закрывает сессию сам (крестик окна / Ctrl+C): брокер должен это
+// увидеть, иначе оператор ждёт пустоту до TTL.
+func TestGuestClosesOwnSession(t *testing.T) {
+	_, srv := newTestBroker(t, "", "")
+	t.Cleanup(srv.CloseClientConnections)
+	code, guest, err := linkOpen(srv.URL)
+	if err != nil {
+		t.Fatalf("гость не открыл сессию: %v", err)
+	}
+	linkClose(srv.URL, guest)
+	if _, err := linkPoll(srv.URL, guest); err == nil {
+		t.Fatal("после закрытия гостём сессия продолжает отдавать команды")
+	}
+	if st, err := remoteSessionStatus(srv.URL, "", code); err == nil && !st.Closed {
+		t.Fatal("сессия жива после закрытия гостём")
+	}
+}
+
+// Минимальный комплект: имя файла — это команда, а не украшение.
+func TestRemoteLinkFromName(t *testing.T) {
+	for name, want := range map[string]bool{
+		"fastagent-link.exe":       true,
+		"FASTAGENT-LINK.EXE":       true,
+		"fastagent-remote.exe":     true,
+		"fastagent.exe":            false,
+		"fastagent-a1b2c3.exe":     false, // это файл-билет: поведение прежнее
+		"fastagent-linux-amd64":    false,
+		"fastagent-guest-link.exe": true,
+	} {
+		if got := remoteLinkFromName(name); got != want {
+			t.Errorf("remoteLinkFromName(%q) = %v, ждали %v", name, got, want)
+		}
 	}
 }
 
@@ -1021,5 +1093,30 @@ func TestLinkLevel(t *testing.T) {
 	defer func() { fullAccessEnabled = false }()
 	if got := linkLevel(L2Fix); got != L3Admin {
 		t.Fatalf("с full_access linkLevel = L%d, ожидался L3", got)
+	}
+}
+
+// В удалённом чате модель не должна видеть запись и запуск: она отвечает за
+// разговор и чтение, а изменения на чужой машине — только через меню и y/n.
+func TestRemoteChatToolsAreReadOnly(t *testing.T) {
+	allowed := map[string]bool{}
+	for _, def := range remoteChatTools() {
+		allowed[def.Function.Name] = true
+	}
+	for _, want := range []string{"read_file", "grep_search", "file_glob_search", "quick_probe", "hardware_health"} {
+		if !allowed[want] {
+			t.Errorf("в удалённом чате нет %q", want)
+		}
+	}
+	for _, bad := range []string{"write_file", "run"} {
+		if allowed[bad] {
+			t.Errorf("в удалённом чате предлагается %q", bad)
+		}
+		if isRemoteChatTool(bad) {
+			t.Errorf("isRemoteChatTool(%q) = true", bad)
+		}
+	}
+	if len(allowed) != 5 {
+		t.Errorf("инструментов %d, ждали 5: %v", len(allowed), allowed)
 	}
 }

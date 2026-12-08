@@ -41,6 +41,13 @@ cp -f "$FA/fastagent.exe" "$KIT/fastagent.exe"
 [[ -f "$FA/fastagent-linux-amd64" ]] && cp -f "$FA/fastagent-linux-amd64" "$KIT/fastagent-linux-amd64"
 echo "[+] fastagent.exe + fastagent-linux-arm64 + fastagent-linux-amd64"
 
+# --- минимальный комплект для AnyDesk (пункт [8], см. MIN-KIT.md) ---
+# Тот же бинарник под именем, которое само включает режим гостя: клиенту уходит
+# ОДИН файл, оператору — только он и нужен для сессии «только удалённо».
+mkdir -p "$KIT/anydesk"
+cp -f "$FA/fastagent.exe" "$KIT/anydesk/fastagent-link.exe"
+echo "[+] anydesk/fastagent-link.exe (один файл для клиента)"
+
 # --- конфиг-образец (без ключа) ---
 cp -f "$ROOT/Data/config.fast.example.json" "$KIT/config.fast.example.json"
 echo "[+] config.fast.example.json"
@@ -149,6 +156,9 @@ bin\check-ollama.bat          проверка связи с Qwen4 через ш
 scripts\check-ollama.ps1      её движок
 bin\agent-remote.bat          удалённая диагностика (пункт [8]): гость звонит сам,
                               оператор работает со своего терминала
+anydesk\fastagent-link.exe    ОДИН файл для передачи клиенту по AnyDesk:
+                              запустить двойным щелчком, код — на экране
+                              (описание и ограничения: MIN-KIT.md в репозитории)
 tests/                        входные файлы 8 полевых сессий
 scripts/field-test-fastagent.bat  прогонщик (из корня флешки — START.bat [7])
 SHA256SUMS.txt                контрольные суммы (проверка: sha256sum -c)
@@ -171,6 +181,7 @@ bash "$ROOT/scripts/check-encoding.sh" "$KIT"
   [[ -f scenarios/README.md ]] && sha256sum scenarios/README.md >> SHA256SUMS.txt
   [[ -f fastagent-linux-arm64 ]] && sha256sum fastagent-linux-arm64 >> SHA256SUMS.txt
   [[ -f fastagent-linux-amd64 ]] && sha256sum fastagent-linux-amd64 >> SHA256SUMS.txt
+  [[ -f anydesk/fastagent-link.exe ]] && sha256sum anydesk/fastagent-link.exe >> SHA256SUMS.txt
 )
 echo "[+] SHA256SUMS.txt"
 

@@ -49,7 +49,10 @@ echo "[+] README.md, FastAgent-README.md, FIELD-TEST.md, RUN-FIELD-TEST.txt, RUN
 mkdir -p "$KIT/bin"
 cp -f "$ROOT/bin/doctor.bat"               "$KIT/bin/doctor.bat"
 cp -f "$ROOT/scripts/doctor.ps1"           "$KIT/scripts/doctor.ps1"
-echo "[+] bin/doctor.bat + scripts/doctor.ps1"
+# проверка связи с локальной моделью (пункт [5] меню): тот же движок, что и на флешке
+cp -f "$ROOT/bin/check-ollama.bat"         "$KIT/bin/check-ollama.bat"
+cp -f "$ROOT/scripts/check-ollama.ps1"     "$KIT/scripts/check-ollama.ps1"
+echo "[+] bin/doctor.bat + bin/check-ollama.bat + scripts/doctor.ps1 + scripts/check-ollama.ps1"
 
 # --- сценарии оператора (R5): корень + разделы (medoc/, network/, …) ---
 mkdir -p "$KIT/scenarios"
@@ -118,11 +121,16 @@ config.fast.example.json      образец: скопировать в Data\con
 START.bat                     меню флешки: [6] чат/кейс, [7] полевой тест, [9] doctor
 bin\doctor.bat                полевая проверка комплекта перед запуском
 scripts\doctor.ps1            её движок (PowerShell 3.0+, Win7 — поставить WMF)
+bin\check-ollama.bat          проверка связи с Qwen4 через шлюз pi5 (пункт [5])
+scripts\check-ollama.ps1      её движок
 tests/                        входные файлы 8 полевых сессий
 scripts/field-test-fastagent.bat  прогонщик (из корня флешки — START.bat [7])
 SHA256SUMS.txt                контрольные суммы (проверка: sha256sum -c)
 EOF
 echo "[+] README-FIRST.txt"
+
+# --- страж кодировки: управляющих символов в текстах быть не должно (дефект 2b63d4b) ---
+bash "$ROOT/scripts/check-encoding.sh" "$KIT"
 
 # --- контрольные суммы ---
 (
@@ -130,6 +138,7 @@ echo "[+] README-FIRST.txt"
   sha256sum fastagent.exe config.fast.example.json README.md FastAgent-README.md \
             FIELD-TEST.md RUN-FIELD-TEST.txt RUN-REMOTE-TEST.txt README-FIRST.txt START.bat tests/*.txt \
             bin/doctor.bat scripts/doctor.ps1 \
+            bin/check-ollama.bat scripts/check-ollama.ps1 \
             scripts/field-test-fastagent.bat > SHA256SUMS.txt 2>/dev/null || true
   find scenarios -name '*.json' | sort | xargs sha256sum >> SHA256SUMS.txt
   [[ -f scenarios/README.md ]] && sha256sum scenarios/README.md >> SHA256SUMS.txt

@@ -5,8 +5,9 @@
 #   bash scripts/sync-flash.sh /media/dry/HBCD_PE_X64   явно указать точку монтирования
 #
 # Что делает: пересобирает комплект (make-fieldkit.sh если нужно), кладёт в корень
-# флешки бинарники/сценарии/документы, обновляет bin/agent-fast.bat и копию
-# FastAgent/ (запасной путь запуска), затем сверяет SHA256SUMS на флешке.
+# флешки бинарники/сценарии/документы, обновляет bin/ (все лаунчеры, включая
+# doctor.bat и check-ollama.bat), scripts/*.ps1 и копию FastAgent/ (запасной путь
+# запуска), затем сверяет SHA256SUMS на флешке.
 # Секрет и Data/config.fast.json на флешке не трогаются.
 set -euo pipefail
 
@@ -34,8 +35,13 @@ rsync -a "$K"/fastagent.exe "$K"/fastagent-linux-* "$K"/config.fast.example.json
          "$K"/*.md "$K"/RUN-*.txt "$K"/README-FIRST.txt "$K"/START.bat "$K"/SHA256SUMS.txt "$M/"
 rsync -a "$K/scripts/field-test-fastagent.bat" "$M/scripts/"
 
-# --- запасной путь: bin/agent-fast.bat и копия FastAgent/ ---
-rsync -a "$ROOT/bin/agent-fast.bat" "$M/bin/"
+# --- лаунчеры и их ps1-движки (этап 12: doctor, проверка Qwen4 через pi5) ---
+bash "$ROOT/scripts/check-encoding.sh" "$ROOT/bin" "$ROOT/scripts/doctor.ps1" \
+     "$ROOT/scripts/check-ollama.ps1" "$ROOT/scripts/field-test-fastagent.bat"
+rsync -a --exclude='*.bak-*' "$ROOT/bin/" "$M/bin/"
+rsync -a "$ROOT/scripts/doctor.ps1" "$ROOT/scripts/check-ollama.ps1" "$M/scripts/"
+
+# --- запасной путь: копия FastAgent/ ---
 rsync -a "$ROOT/FastAgent/fastagent.exe" "$M/FastAgent/" 2>/dev/null || true
 rsync -a "$ROOT/FastAgent/fastagent" "$ROOT/FastAgent/fastagent-linux-amd64" "$M/FastAgent/" 2>/dev/null || true
 [[ -d "$ROOT/scenarios" ]] && rsync -a --delete "$ROOT/scenarios/" "$M/FastAgent/scenarios/"

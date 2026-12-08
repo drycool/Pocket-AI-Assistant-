@@ -16,9 +16,10 @@ rem ============================================================
 
 set "USB_DRIVE=%~dp0.."
 set "EXE=%USB_DRIVE%fastagent.exe"
-if not exist "%EXE%" set "EXE=%USB_DRIVE%FastAgentastagent.exe"
+if not exist "%EXE%" set "EXE=%USB_DRIVE%FastAgent\fastagent.exe"
 if not exist "%EXE%" (
-    echo [ERROR] Не найден fastagent.exe ни в корне флешки, ни в FastAgent    pause
+    echo [ERROR] Не найден fastagent.exe ни в корне флешки, ни в FastAgent\fastagent.exe
+    pause
     exit /b 1
 )
 

@@ -473,10 +473,11 @@ func toolGrepSearch(args map[string]any) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if fi, err := os.Stat(abs); err != nil {
-		return "", fmt.Errorf("каталог поиска: %v", err)
-	} else if !fi.IsDir() {
-		return "", errors.New("path должен быть каталогом (для файла используйте read_file)")
+	// path может быть и файлом: «найди в win.ini строки со словом Device» —
+	// законный вопрос (сценарий L1-tools полевого теста). Раньше такой вызов
+	// отвергался, модели приходилось догадываться самой.
+	if _, err := os.Stat(abs); err != nil {
+		return "", fmt.Errorf("путь поиска: %v", err)
 	}
 	glob := argString(args, "glob")
 	maxHits := argInt(args, "max_results", 50)
@@ -513,6 +514,10 @@ func toolGrepSearch(args map[string]any) (string, error) {
 		}
 		rel, _ := filepath.Rel(abs, p)
 		rel = filepath.ToSlash(rel)
+		if rel == "." {
+			// Поиск по одному файлу: WalkDir начинает с самого файла.
+			rel = filepath.Base(p)
+		}
 		if glob != "" && !globMatch(rel, glob) && !globMatch(d.Name(), glob) {
 			return nil
 		}
@@ -569,6 +574,13 @@ func toolFileGlobSearch(args map[string]any) (string, error) {
 	root := argString(args, "path")
 	if root == "" {
 		root = "."
+		// Модель регулярно кладёт путь прямо в маску: "C:\Windows\*.ini".
+		// Пока путь из pattern терялся, поиск шёл от рабочего каталога, и
+		// ответ «файлов не найдено (в E:\admin-stick)» был ложью (полевой
+		// прогон 08.12.2026, сессия L1-tools).
+		if dir, mask := splitAbsGlobPattern(pattern); dir != "" {
+			pattern, root = mask, dir
+		}
 	}
 	abs, err := toolAbsPath(root)
 	if err != nil {
@@ -667,6 +679,22 @@ func toolWriteFile(args map[string]any) (string, error) {
 		return "", fmt.Errorf("переименование: %v", err)
 	}
 	return fmt.Sprintf("записано %d байт в %s", len(content), abs), nil
+}
+
+// splitAbsGlobPattern делит маску с абсолютным путём на корень и маску:
+// "C:\Windows\*.ini" -> ("C:\Windows", "*.ini"), "/etc/*.conf" ->
+// ("/etc", "*.conf"). Маска без пути возвращается как есть.
+func splitAbsGlobPattern(pattern string) (dir, mask string) {
+	p := strings.TrimSpace(pattern)
+	i := strings.LastIndexAny(p, `\/`)
+	if i <= 0 || i == len(p)-1 {
+		return "", pattern
+	}
+	dir, mask = p[:i], p[i+1:]
+	if !strings.ContainsRune(dir, ':') && !strings.HasPrefix(dir, "/") && !strings.HasPrefix(dir, `\`) {
+		return "", pattern
+	}
+	return dir, mask
 }
 
 // ---------------------------------------------------------------------------

@@ -448,3 +448,50 @@ func jsonString(s string) string {
 	raw, _ := json.Marshal(s)
 	return string(raw)
 }
+
+// Сценарий L1-tools полевого теста: «найди в файле win.ini строки со словом
+// Device». До правки grep_search отвечал «path должен быть каталогом», то есть
+// инструмент отказывался от прямого вопроса (прогон 08.12.2026).
+func TestGrepSearchПоОдномуФайлу(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "win.ini")
+	if err := os.WriteFile(p, []byte("; for 16-bit app support\n[fonts]\nDevice=HP\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := toolGrepSearch(map[string]any{"pattern": "Device", "path": p})
+	if err != nil {
+		t.Fatalf("поиск по файлу отвергнут: %v", err)
+	}
+	if !strings.Contains(out, "Device=HP") {
+		t.Fatalf("совпадение не найдено: %q", out)
+	}
+	if !strings.HasPrefix(out, "win.ini:3:") {
+		t.Fatalf("в ответе ждали имя файла и строку, получили: %q", out)
+	}
+}
+
+// Маска с путём: "C:\Windows\*.ini" и "/etc/*.conf". Раньше путь из pattern
+// терялся, поиск шёл от рабочего каталога — и «файлов не найдено» было ложью.
+func TestFileGlobSearchПутьВМакске(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.conf"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "b.txt"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := toolFileGlobSearch(map[string]any{"pattern": filepath.ToSlash(dir) + "/*.conf"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "a.conf") {
+		t.Fatalf("файл не найден: %q", out)
+	}
+	if strings.Contains(out, "b.txt") {
+		t.Fatalf("маска не отфильтровала .txt: %q", out)
+	}
+
+	if _, mask := splitAbsGlobPattern("**/*.ini"); mask != "**/*.ini" {
+		t.Fatalf("маску без пути трогать нельзя: %q", mask)
+	}
+}

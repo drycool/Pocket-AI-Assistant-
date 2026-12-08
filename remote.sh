@@ -205,9 +205,40 @@ cmd_new() {
   echo "[i] секрет: $SECRET_FILE — руками не нужен"
   echo "[i] приглашение клиенту: «Сохраните файл и запустите двойным щелчком, окно не закрывайте»."
   echo "[i] файл-билет появится в $TICKETS — его и отправляйте в AnyDesk."
+  echo "[i] Если клиент сам открыл сессию ([8]) и показал 6 символов — набирать"
+  echo "    их здесь некуда: Ctrl+C, затем  remote   (он зайдёт к ждущему гостю)"
   echo
   exec "$e" -remote new -broker-url "$URL" -broker-secret "$s" \
       -ticket-exe "$t" -memory-dir "${MEMORY_DIR:-$HOME/memory}" "$@"
+}
+
+# guests_waiting — сколько сессий открыл САМ гость (пункт [8] на его машине:
+# он показывает 6 символов, а не принимает файл-билет).
+guests_waiting() {
+  local s out n
+  command -v curl >/dev/null 2>&1 || { echo 0; return; }
+  s="$(secret)"
+  out="$(curl -s -m 5 -H "Authorization: Bearer $s" "$URL/fa/list" 2>/dev/null || true)"
+  n="$(printf '%s' "$out" | grep -o '"guest_made":true' | wc -l | tr -d ' ')"
+  echo "${n:-0}"
+}
+
+# cmd_default — `remote` без аргументов. Раньше он всегда создавал НОВУЮ
+# сессию и ждал пару; если клиент открыл сессию сам, код с его экрана в этот
+# режим набрать было некуда — «набираю код, ничего не происходит». Теперь
+# команда сначала смотрит, ждёт ли кто-то, и заходит к нему; новую сессию
+# создаёт, только если ждущих нет. Старый сценарий с файлом-билетом не задет.
+cmd_default() {
+  local n
+  start_broker >/dev/null
+  n="$(guests_waiting)"
+  if [[ "${n:-0}" -gt 0 ]]; then
+    echo "[i] ждут подключения: $n — вхожу в ждущую сессию, новая не создаётся"
+    echo "[i] это не тот гость? Ctrl+C, затем: remote attach <код>"
+    if cmd_attach list; then return 0; fi
+    echo "[i] войти не удалось — создаю новую сессию с файлом-билетом"
+  fi
+  cmd_new
 }
 
 
@@ -215,14 +246,67 @@ cmd_new() {
 # машине): list — выбрать из списка ждущих, <код> — по коду с его экрана.
 # Отдельная команда, потому что `new` создаёт НОВУЮ сессию и код с экрана
 # гостя к ней не подходит: пара не склеится, и это выглядит как «не работает».
+# guest_sessions — только те сессии, где гость УЖЕ есть (он открыл её сам,
+# пункт [8]). Сессии, созданные оператором через `new`, в этом списке не
+# нужны: в них гостя нет, входить туда некуда.
+guest_sessions() {
+  local s json
+  s="$(secret)"
+  json="$(curl -s -m 5 -H "Authorization: Bearer $s" "$URL/fa/list" 2>/dev/null || true)"
+  printf '%s' "$json" | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    sys.exit(1)
+for x in d.get("sessions") or []:
+    if not x.get("guest_made"):
+        continue
+    who = x.get("name") or x.get("host") or "гость"
+    print("%s|%s|%s" % (x.get("code", ""), who, int(x.get("age_sec") or 0)))
+' 2>/dev/null || true
+}
+
+human_age() {
+  local n="${1:-0}"
+  if (( n < 60 )); then echo "${n} с"; else echo "$(( n / 60 )) мин"; fi
+}
+
 cmd_attach() {
-  local e s t target="${1:-list}"
+  local e s t target="${1:-list}" lines n i choice
   target="$(printf '%s' "$target" | tr 'A-Z' 'a-z')"
-  if [[ "$target" != "list" && "$target" != "auto" && ! "$target" =~ ^[0-9a-f]{6}$ ]]; then
-    die "attach: нужен «list» или код из 6 hex-символов с экрана гостя, а не «$1»"
-  fi
   e="$(exe)"; s="$(secret)"; t="$(ticket_exe)"
   start_broker >/dev/null
+  if [[ "$target" == "list" || "$target" == "auto" ]]; then
+    lines="$(guest_sessions)"
+    n="$(printf '%s\n' "$lines" | grep -c . || true)"
+    if [[ "${n:-0}" -eq 0 ]]; then
+      echo "[!] Никто из гостей не ждёт подключения."
+      echo "    Пусть клиент нажмёт [8] (или запустит fastagent.exe -link) и назовёт 6 символов."
+      return 1
+    fi
+    if [[ "$n" -eq 1 ]]; then
+      target="$(printf '%s' "$lines" | cut -d'|' -f1)"
+      echo "[i] Ждёт одна сессия — беру ${target}."
+    else
+      echo "Ждут подключения:"
+      i=0
+      while IFS='|' read -r code who age; do
+        [[ -n "$code" ]] || continue
+        i=$(( i + 1 ))
+        printf "  %d) %-32s код %s  ждёт %s\n" "$i" "$who" "$code" "$(human_age "$age")"
+      done <<< "$lines"
+      printf "Номер сессии (Enter — отмена): "
+      read -r choice || true
+      if [[ -z "${choice:-}" ]] || ! [[ "$choice" =~ ^[0-9]+$ ]] || (( choice < 1 || choice > i )); then
+        echo "[!] отмена"
+        return 1
+      fi
+      target="$(printf '%s' "$lines" | sed -n "${choice}p" | cut -d'|' -f1)"
+    fi
+  elif [[ ! "$target" =~ ^[0-9a-f]{6}$ ]]; then
+    die "attach: нужен «list» или код из 6 hex-символов с экрана гостя, а не «$1»"
+  fi
   exec "$e" -remote "$target" -broker-url "$URL" -broker-secret "$s" \
       -ticket-exe "$t" -memory-dir "${MEMORY_DIR:-$HOME/memory}"
 }
@@ -231,7 +315,8 @@ usage() {
   cat <<'EOF'
 Удалённая диагностика одной командой.
 
-  ./remote.sh            брокер (если не запущен) + меню оператора
+  ./remote.sh            брокер (если не запущен) + вход в ждущую сессию;
+                         если никто не ждёт — создаёт новую и кладёт файл-билет
   ./remote.sh list       войти в сессию, открытую самим гостем (выбор из списка)
   ./remote.sh attach <код>   то же по 6 символам с экрана гостя (напр. a079de)
   ./remote.sh status     что запущено, где секрет, последний файл-билет
@@ -249,7 +334,8 @@ usage() {
 EOF
 }
 
-case "${1:-new}" in
+case "${1:-}" in
+  ""|default|start) cmd_default ;;
   new)      shift || true; cmd_new "$@" ;;
   list)     cmd_attach list ;;
   attach)   shift || true; cmd_attach "${1:-list}" ;;

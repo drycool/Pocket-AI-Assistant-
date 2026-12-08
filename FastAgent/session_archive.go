@@ -84,6 +84,13 @@ func (a *sessionArchive) Add(line, kind string, res remoteResult) {
 	r := res
 	a.Entries = append(a.Entries, archiveEntry{At: time.Now(), Line: line, Kind: kind, Res: &r})
 	a.dirty = true
+	if res.OK && kind == "quick" {
+		// quick печатает host=…: отчёт клиенту и толкование должны называть
+		// машину, а не «этот компьютер», даже если журнал гостя ещё не забран.
+		if h := remoteQuickField(res.Out, "host"); h != "" {
+			a.GuestHost = h
+		}
+	}
 	if kind == "journal" && res.OK {
 		a.takeGuestJournal(res.Out)
 	}
@@ -116,30 +123,153 @@ func (a *sessionArchive) takeGuestJournal(out string) {
 	}
 }
 
-// ClientReport — короткий отчёт «что сделано» для ОКНА КЛИЕНТА. Без путей,
+// ClientReport — отчёт «что сделано» для ОКНА КЛИЕНТА. Решение владельца
+// 08.12.2026: два раздела — «ОБЩИЙ ИТОГ» и «ПО ПУНКТАМ РАБОТЫ». Без путей,
 // команд и жаргона: это текст, который человек читает с экрана, а не оператор.
-// Цифры берутся из тех же счётчиков, что и в архив: два источника правды здесь
-// не нужны, иначе «шагов 9» в отчёте и в архиве разойдутся.
+// Толкование для оператора — отдельно (why), в этот отчёт оно не попадает.
 func (a *sessionArchive) ClientReport() string {
+	return a.ClientReportWithNote("")
+}
+
+// ClientReportWithNote — тот же отчёт с общим итогом из текста оператора.
+// Если оператор уже написал структурированный отчёт (есть «ПО ПУНКТАМ»),
+// его не переписываем: это его текст, а не наш шаблон.
+func (a *sessionArchive) ClientReportWithNote(note string) string {
+	note = strings.TrimSpace(note)
 	if a == nil {
-		return "Проверка закончена."
+		var b strings.Builder
+		b.WriteString("ОБЩИЙ ИТОГ\n")
+		if note != "" {
+			b.WriteString(strings.TrimRight(note, ". ") + ".\n")
+		} else {
+			b.WriteString("Проверка закончена.\n")
+		}
+		b.WriteString("\nПО ПУНКТАМ РАБОТЫ\n1. Проверок не выполнялось.\n")
+		return b.String()
+	}
+	if note == "" {
+		note = strings.TrimSpace(a.lastNote)
+	}
+	if strings.Contains(strings.ToUpper(note), "ПО ПУНКТАМ") {
+		return note
 	}
 	steps, refused, _, _ := a.counts()
 	host := firstNonEmpty(a.GuestHost, "этот компьютер")
 	var b strings.Builder
 	fmt.Fprintf(&b, "Компьютер: %s\n", host)
-	fmt.Fprintf(&b, "Дата проверки: %s\n", time.Now().Format("02.01.2006 15:04"))
-	fmt.Fprintf(&b, "Выполнено шагов: %d.\n", steps)
-	if refused > 0 {
-		fmt.Fprintf(&b, "Отказов защиты: %d — это нормально: опасные действия не выполнялись.\n", refused)
-	}
-	if note := strings.TrimSpace(a.lastNote); note != "" {
-		fmt.Fprintf(&b, "Итог: %s.\n", strings.TrimRight(note, ". "))
+	fmt.Fprintf(&b, "Дата проверки: %s\n\n", time.Now().Format("02.01.2006 15:04"))
+	b.WriteString("ОБЩИЙ ИТОГ\n")
+	if note != "" {
+		fmt.Fprintf(&b, "%s.\n", strings.TrimRight(note, ". "))
+	} else if steps > 0 {
+		b.WriteString("Проверка выполнена, подробный отчёт пришлёт оператор.\n")
 	} else {
-		b.WriteString("Итог: проверка выполнена, подробный отчёт пришлёт оператор.\n")
+		b.WriteString("Проверка закончена.\n")
 	}
-	b.WriteString("Если проблема повторится — напишите, посмотрим глубже.")
+	if steps > 0 {
+		fmt.Fprintf(&b, "Выполнено шагов: %d.\n", steps)
+	}
+	if refused > 0 {
+		fmt.Fprintf(&b, "Защита отклонила действий: %d — это нормально: опасные действия не выполнялись.\n", refused)
+	}
+	b.WriteString("\nПО ПУНКТАМ РАБОТЫ\n")
+	items := a.clientItems()
+	if len(items) == 0 {
+		b.WriteString("1. Проверок не выполнялось.\n")
+	} else {
+		for i, it := range items {
+			fmt.Fprintf(&b, "%d. %s\n", i+1, it)
+		}
+	}
+	b.WriteString("\nЕсли проблема повторится — напишите, посмотрим глубже.")
 	return b.String()
+}
+
+// clientItem — группа шагов одного вида для клиентского отчёта: клиенту не
+// нужны двадцать строк «выполнение команды», ему нужен пункт работы.
+type clientItem struct {
+	label  string
+	total  int
+	failed int
+}
+
+// clientItems — пункты работы в порядке первого появления вида шага.
+func (a *sessionArchive) clientItems() []string {
+	if a == nil {
+		return nil
+	}
+	var order []string
+	byLabel := map[string]*clientItem{}
+	for _, e := range a.Entries {
+		if e.Res == nil || !explainableKind(e.Kind) {
+			continue
+		}
+		label := clientStepLabel(e.Kind)
+		it := byLabel[label]
+		if it == nil {
+			it = &clientItem{label: label}
+			byLabel[label] = it
+			order = append(order, label)
+		}
+		it.total++
+		if !e.Res.OK {
+			it.failed++
+		}
+	}
+	out := make([]string, 0, len(order))
+	for _, label := range order {
+		it := byLabel[label]
+		switch {
+		case it.total == 1 && it.failed == 0:
+			out = append(out, label+" — выполнено.")
+		case it.total == 1 && it.failed == 1:
+			out = append(out, label+" — не выполнено (защита отклонила).")
+		case it.failed == 0:
+			out = append(out, fmt.Sprintf("%s — %d %s, все выполнены.", label, it.total, pluralSteps(it.total)))
+		case it.failed == it.total:
+			out = append(out, fmt.Sprintf("%s — %d %s, ни один не выполнен (защита отклонила).", label, it.total, pluralSteps(it.total)))
+		default:
+			out = append(out, fmt.Sprintf("%s — %d %s, %d не выполнено (защита отклонила).", label, it.total, pluralSteps(it.total), it.failed))
+		}
+	}
+	return out
+}
+
+// clientStepLabel — человеческое название вида шага, без команд и путей.
+func clientStepLabel(kind string) string {
+	switch kind {
+	case "quick":
+		return "Быстрый осмотр компьютера"
+	case "diag":
+		return "Подробная диагностика системы"
+	case "read_file":
+		return "Чтение файлов"
+	case "grep_search":
+		return "Поиск по содержимому файлов"
+	case "file_glob_search":
+		return "Поиск файлов по имени"
+	case "run":
+		return "Выполнение команд проверки"
+	case "get_file":
+		return "Получение файлов"
+	case "put_file":
+		return "Отправка файлов"
+	}
+	return "Шаги проверки"
+}
+
+// pluralSteps — «1 шаг», «2 шага», «5 шагов».
+func pluralSteps(n int) string {
+	if n%100 >= 11 && n%100 <= 14 {
+		return "шагов"
+	}
+	switch n % 10 {
+	case 1:
+		return "шаг"
+	case 2, 3, 4:
+		return "шага"
+	}
+	return "шагов"
 }
 
 // journalText — последний хвост журнала гостя для раздела «журнал гостя».

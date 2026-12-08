@@ -87,17 +87,23 @@ func TestParseRemoteCommandQuickAndReport(t *testing.T) {
 	}
 }
 
-// Отчёт для клиента: цифры из архива, без путей и жаргона.
+// Отчёт для клиента: два раздела, цифры из архива, без путей и жаргона.
 func TestClientReportFromArchive(t *testing.T) {
 	a := newSessionArchive("abc123", "http://127.0.0.1:8866")
 	a.GuestHost = "DESKTOP-3DHVKKC"
 	a.Add("quick", "quick", remoteResult{OK: true, Exit: 0, Out: "host=DESKTOP-3DHVKKC"})
 	a.Add("read C:\\нет.txt", "read_file", remoteResult{OK: false, Exit: 1, Out: "файл не найден"})
 	got := a.ClientReport()
-	for _, want := range []string{"DESKTOP-3DHVKKC", "Выполнено шагов: 2", "Отказов защиты: 1",
-		"Если проблема повторится"} {
+	for _, want := range []string{"DESKTOP-3DHVKKC", "ОБЩИЙ ИТОГ", "ПО ПУНКТАМ РАБОТЫ",
+		"Выполнено шагов: 2", "Защита отклонила действий: 1", "Если проблема повторится"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("в отчёте нет %q:\n%s", want, got)
+		}
+	}
+	// Клиенту не показываем ни команд, ни путей, ни видов шагов.
+	for _, hide := range []string{"C:\\нет.txt", "quick", "read_file", "host="} {
+		if strings.Contains(got, hide) {
+			t.Errorf("в отчёте клиенту лишнее %q:\n%s", hide, got)
 		}
 	}
 }

@@ -472,7 +472,7 @@ func TestRemoteSaveThroughBroker(t *testing.T) {
 	}
 	// Одна локальная команда: save не ходит на гость за разрешением, но сам
 	// забирает журнал и пишет файлы.
-	if !remoteRunParsed(nil, srv.URL, "s3cret", code, key, "save тест архива", kind, raw, events, arch) {
+	if !remoteRunParsed(Config{}, nil, srv.URL, "s3cret", code, key, "save тест архива", kind, raw, events, arch) {
 		t.Fatal("save вернул отказ")
 	}
 	if arch.dirty {

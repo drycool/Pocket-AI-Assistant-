@@ -668,21 +668,39 @@ func opAutoNote(st *opState) string {
 	return b.String()
 }
 
-// opClientText — что оператор говорит клиенту в конце: коротко и без жаргона.
+// opClientText — что оператор говорит клиенту в конце: два раздела, «ОБЩИЙ
+// ИТОГ» и «ПО ПУНКТАМ РАБОТЫ» (решение владельца 08.12.2026). Коротко, без
+// жаргона и без путей; толкование для оператора (why) сюда не подмешивается.
 func opClientText(st *opState) string {
 	probs := sortedProblems(st.results)
-	if len(probs) == 0 {
-		return "Проверка закончена: замечаний нет.\n" +
-			"Если проблема повторится — напишите, посмотрим глубже."
-	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "Проверка закончена. Нашлось замечаний: %d.\n", len(probs))
-	fmt.Fprintf(&b, "Главное: %s.\n", probs[0].Message)
-	if len(st.fixesDone) > 0 {
-		fmt.Fprintf(&b, "Часть уже исправлена (%d), остальное - в отчёте.\n", len(st.fixesDone))
+	b.WriteString("ОБЩИЙ ИТОГ\n")
+	if len(probs) == 0 {
+		b.WriteString("Проверка закончена: замечаний нет.\n")
 	} else {
-		b.WriteString("Дальше - по отчёту: что можно исправить сейчас и что требует перезагрузки.\n")
+		fmt.Fprintf(&b, "Проверка закончена. Нашлось замечаний: %d.\n", len(probs))
+		fmt.Fprintf(&b, "Главное: %s.\n", probs[0].Message)
 	}
+	if len(st.fixesDone) > 0 {
+		fmt.Fprintf(&b, "Часть уже исправлена (%d), остальное — в отчёте.\n", len(st.fixesDone))
+	}
+	b.WriteString("\nПО ПУНКТАМ РАБОТЫ\n")
+	if len(st.results) == 0 {
+		b.WriteString("1. Проверки не выполнялись.\n")
+	} else {
+		for i, r := range st.results {
+			state := "в порядке"
+			if !r.OK {
+				state = strings.TrimRight(r.Message, ". ")
+			}
+			fmt.Fprintf(&b, "%d. %s — %s.\n", i+1, r.Title, state)
+		}
+	}
+	if len(st.fixesDone) > 0 {
+		fmt.Fprintf(&b, "%d. Выполненные исправления — %s.\n",
+			len(st.results)+1, strings.Join(st.fixesDone, ", "))
+	}
+	b.WriteString("\nЕсли проблема повторится — напишите, посмотрим глубже.")
 	return b.String()
 }
 

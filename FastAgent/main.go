@@ -1741,9 +1741,17 @@ func runAsk(cfg Config, question string) int {
 func streamAnswer(cfg Config, history []Message, tools []ToolDef) (string, []ToolCall, Provider, time.Duration, error) {
 	msgs := buildMessages(cfg, history)
 	fmt.Print("\nAI > ")
+	printed := false
 	text, calls, provider, ttft, err := sendMessage(cfg, msgs, tools, func(piece string) {
+		printed = true
 		fmt.Print(piece)
 	})
+	// Провайдер без стриминга отдаёт готовый текст без callback: иначе на
+	// экране оставалось «AI >» и пустота, а ответ существовал (видно в /report
+	// и в чате при stream=false).
+	if err == nil && !printed && strings.TrimSpace(text) != "" {
+		fmt.Print(strings.TrimSpace(text))
+	}
 	fmt.Println()
 	if err != nil {
 		return "", nil, provider, 0, err

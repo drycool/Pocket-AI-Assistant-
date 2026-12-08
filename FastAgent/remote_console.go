@@ -33,7 +33,8 @@ const consoleHelp = `Команды консоли (R1–R4):
   get <путь на госте> [локальный путь]  забрать файл (R3, до 50 МиБ)
   put <локальный файл> <путь на госте>  положить файл (R3, до 50 МиБ)
   journal [N]                           последние N строк журнала гостя (R4)
-  report [текст]                        отчёт в ОКНО КЛИЕНТА (без текста — авто-сводка)
+  why [вопрос]                          толкование последнего вывода — ТОЛЬКО в ваш терминал
+  report [текст]                        отчёт в ОКНО КЛИЕНТА: общий итог + по пунктам работы
   level [1|2|3]                         уровень политики гостя (без числа — какой сейчас)
   save [заметка]                        архив сессии в Data/logs + уроки (R4)
   status | help | quit                  состояние / справка / выход
@@ -47,7 +48,10 @@ const consoleHelp = `Команды консоли (R1–R4):
 put не пишет в системные каталоги и в секреты; файл на госте появляется под
 настоящим именем только после сверки sha256. save пишет архив сессии (шаги,
 отказы, журнал гостя) в Data/logs/remote-*.txt и, если задан -memory-dir,
-уроки в память Jev.`
+уроки в память Jev.
+why и report — РАЗНЫЕ вещи. why — толкование модели для вас: что означает
+вывод, что не так, что дальше; никуда не отправляется и в отчёт не попадает.
+report — текст для клиента: два раздела, «ОБЩИЙ ИТОГ» и «ПО ПУНКТАМ РАБОТЫ».`
 
 // runRemote — вся операторская часть: сессия (или подключение к уже открытой),
 // ожидание гостя, затем REPL или одна команда (-remote-cmd).
@@ -128,7 +132,7 @@ func runRemote(cfg Config, brokerURL, secret, oneCmd, target string) int {
 
 	arch := newSessionArchive(code, base)
 	if strings.TrimSpace(oneCmd) != "" {
-		rc := remoteRunOne(base, secret, code, key, oneCmd, events, arch)
+		rc := remoteRunOne(cfg, base, secret, code, key, oneCmd, events, arch)
 		if arch.dirty {
 			saveArchive(arch, "одна команда: "+oneCmd)
 		}
@@ -137,7 +141,7 @@ func runRemote(cfg Config, brokerURL, secret, oneCmd, target string) int {
 	// R5: после пары — меню оператора, если не просили старую консоль.
 	var rc int
 	if operatorPlain {
-		rc = remoteREPL(base, secret, code, key, events, arch)
+		rc = remoteREPL(cfg, base, secret, code, key, events, arch)
 	} else {
 		rc = runOperatorUI(cfg, base, secret, code, key, events, arch)
 	}
@@ -601,7 +605,7 @@ func remoteFileSum(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-func remoteRunOne(base, secret, code string, key []byte, line string, events <-chan remoteEvent, arch *sessionArchive) int {
+func remoteRunOne(cfg Config, base, secret, code string, key []byte, line string, events <-chan remoteEvent, arch *sessionArchive) int {
 	kind, args, quit, err := parseRemoteCommand(line)
 	if err != nil {
 		fmt.Println(err)
@@ -614,7 +618,7 @@ func remoteRunOne(base, secret, code string, key []byte, line string, events <-c
 	// reader нужен только для y/n при run и put; если stdin не терминал,
 	// confirm честно откажет — автоподтверждения в этом режиме нет.
 	reader := bufio.NewReader(os.Stdin)
-	if !remoteRunParsed(reader, base, secret, code, key, line, kind, args, events, arch) {
+	if !remoteRunParsed(cfg, reader, base, secret, code, key, line, kind, args, events, arch) {
 		return 1
 	}
 	return 0
@@ -622,7 +626,7 @@ func remoteRunOne(base, secret, code string, key []byte, line string, events <-c
 
 // remoteRunParsed — одна разобранная команда консоли: передача файла идёт
 // своим путём (несколько запросов-ответов), остальное — одной командой.
-func remoteRunParsed(reader *bufio.Reader, base, secret, code string, key []byte,
+func remoteRunParsed(cfg Config, reader *bufio.Reader, base, secret, code string, key []byte,
 	line, kind string, args json.RawMessage, events <-chan remoteEvent, arch *sessionArchive) bool {
 	switch kind {
 	case "save":
@@ -652,17 +656,26 @@ func remoteRunParsed(reader *bufio.Reader, base, secret, code string, key []byte
 		}
 		arch.Add(line, "get_file", remoteResult{OK: true, Out: "получено: " + dst})
 		return true
+	case "why":
+		// Толкование модели для ОПЕРАТОРА: локально, гостю не уходит и в
+		// отчёт клиенту не попадает (решение владельца 08.12.2026).
+		var a struct {
+			Question string `json:"question"`
+		}
+		_ = json.Unmarshal(args, &a)
+		explainLastStep(cfg, arch, a.Question)
+		return true
 	case "report":
-		// Отчёт клиенту: текст задаёт оператор; без текста — авто-сводка из
-		// архива (сколько шагов, отказов, чем кончилось). Гость печатает её в
-		// своём окне, поэтому оператору возвращается только подтверждение.
+		// Отчёт клиенту: всегда два раздела — «ОБЩИЙ ИТОГ» и «ПО ПУНКТАМ
+		// РАБОТЫ». Свой структурированный текст оператора не ломаем; иначе
+		// общий итог — из текста/заметки, пункты — из шагов архива.
 		var a struct {
 			Text string `json:"text"`
 		}
 		_ = json.Unmarshal(args, &a)
-		if strings.TrimSpace(a.Text) == "" {
-			a.Text = arch.ClientReport()
-		}
+		a.Text = arch.ClientReportWithNote(a.Text)
+		fmt.Println("\n── ОТЧЁТ КЛИЕНТУ (печатается в его окне) ──")
+		fmt.Println(a.Text)
 		raw, _ := json.Marshal(a)
 		res, ok := remoteSubmit(reader, base, secret, code, key, "report", raw, events)
 		if ok {
@@ -698,7 +711,7 @@ func remoteRunParsed(reader *bufio.Reader, base, secret, code string, key []byte
 	return ok
 }
 
-func remoteREPL(base, secret, code string, key []byte, events <-chan remoteEvent, arch *sessionArchive) int {
+func remoteREPL(cfg Config, base, secret, code string, key []byte, events <-chan remoteEvent, arch *sessionArchive) int {
 	reader := bufio.NewReader(os.Stdin)
 	for {
 		fmt.Print("fa> ")
@@ -727,7 +740,13 @@ func remoteREPL(base, secret, code string, key []byte, events <-chan remoteEvent
 			fmt.Println(consoleHelp)
 			continue
 		}
-		remoteRunParsed(reader, base, secret, code, key, line, kind, args, events, arch)
+		remoteRunParsed(cfg, reader, base, secret, code, key, line, kind, args, events, arch)
+		switch kind {
+		case "run", "quick", "diag":
+			// Толкование — по запросу, а не автоматически: одна подсказка,
+			// чтобы оператор знал рычаг, и ни одного лишнего запроса к модели.
+			fmt.Println("[i] толкование вывода: why")
+		}
 	}
 	pullGuestJournal(base, secret, code, key, events, arch)
 	remoteCloseSession(base, secret, code)
@@ -759,6 +778,12 @@ func parseRemoteCommand(line string) (kind string, args json.RawMessage, quit bo
 	case "quick", "probe":
 		// Быстрые проверки: без аргументов и без подтверждения — только чтение.
 		return "quick", nil, false, nil
+	case "why", "explain", "почему", "объясни", "толкование":
+		// why — толкование модели для оператора, локально. Остаток строки —
+		// вопрос оператора как есть.
+		q := strings.TrimSpace(line[len(fields[0]):])
+		raw, _ := json.Marshal(map[string]any{"question": q})
+		return "why", raw, false, nil
 	case "report", "say":
 		// Текст отчёта — остаток строки как есть: это фраза для клиента, а не
 		// команда. Без текста оператор получает авто-сводку из архива сессии.

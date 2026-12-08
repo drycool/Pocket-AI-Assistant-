@@ -70,7 +70,8 @@ func remoteQuickField(out, key string) string {
 func remoteChatHelp() {
 	fmt.Println()
 	fmt.Println("Команды чата (всё остальное — вопрос агенту):")
-	fmt.Println("  /report [заметка]  отчёт для клиента, печатается в ЕГО окне")
+	fmt.Println("  /report [заметка]  отчёт КЛИЕНТУ: «общий итог» + «по пунктам работы»")
+	fmt.Println("  /why [вопрос]      толкование последнего вывода — ТОЛЬКО в вашем терминале")
 	fmt.Println("  /clear             очистить историю, гостевая сессия остаётся")
 	fmt.Println("  /help              эта справка")
 	fmt.Println("  /exit, /menu       назад в меню (сессия не закрывается)")
@@ -78,6 +79,13 @@ func remoteChatHelp() {
 	fmt.Println("Инструменты агента выполняются НА ГОСТЕ: read_file, grep_search,")
 	fmt.Println("file_glob_search, quick_probe, hardware_health. Команды из ответа модели")
 	fmt.Println("(блок cmd) тоже уходят на гостя — изменения только после вашего y/n.")
+}
+
+// guestStep — последняя команда, выполненная на госте в этом чате: /why
+// толкует именно её. В архив чат шаги не пишет, поэтому храним здесь.
+type guestStep struct {
+	cmd string
+	res remoteResult
 }
 
 // opAgent — пункт 7 меню оператора: чат с агентом, workspace — гость.
@@ -133,6 +141,7 @@ func opAgent(st *opState) int {
 	}
 
 	var history []Message
+	var lastStep *guestStep
 	remoteChatHelp()
 	for {
 		fmt.Print("\nоператор> ")
@@ -165,6 +174,14 @@ func opAgent(st *opState) int {
 			note := strings.TrimSpace(text[len("/report"):])
 			history = st.remoteChatReport(history, note)
 			save(history)
+			continue
+		}
+		if strings.HasPrefix(low, "/why") || strings.HasPrefix(low, "/explain") {
+			q := ""
+			if i := strings.IndexAny(text, " \t"); i >= 0 {
+				q = strings.TrimSpace(text[i:])
+			}
+			st.remoteChatWhy(lastStep, host, q)
 			continue
 		}
 
@@ -207,6 +224,7 @@ func opAgent(st *opState) int {
 				return 0
 			}
 			remotePrintResult(res)
+			lastStep = &guestStep{cmd: cmd, res: res}
 			history = append(history, Message{Role: "user", Content: fmt.Sprintf(
 				"Вывод команды `%s` на госте (код %d, %.2f с):\n%s",
 				cmd, res.Exit, float64(res.MS)/1000, truncate(res.Out, 4000))})
@@ -270,16 +288,33 @@ func (st *opState) runRemoteTool(call ToolCall) toolResult {
 	return res
 }
 
+// remoteReportUserPrompt — требование к тексту для КЛИЕНТА: два раздела,
+// без кода и команд. Отдельной функцией, чтобы формулировка проверялась
+// тестом, а не жила только в голове.
+func remoteReportUserPrompt(note string) string {
+	p := "Сформируй отчёт для клиента на русском, простым языком, РОВНО двумя разделами с такими заголовками:\n" +
+		"ОБЩИЙ ИТОГ\n" +
+		"<2–4 предложения: что проверяли, чем кончилось, что делать дальше>\n\n" +
+		"ПО ПУНКТАМ РАБОТЫ\n" +
+		"1. <что делали> — <что нашли>\n" +
+		"2. ...\n" +
+		"Пункты — по фактическим шагам этой сессии (выводы команд уже есть в истории), не выдумывай. " +
+		"Без блоков кода, без команд, без путей и без технического жаргона: это читает клиент. " +
+		"Не упоминай модель, уровни доступа и защиту."
+	if note != "" {
+		p += " Учти заметку оператора: " + note
+	}
+	return p
+}
+
 // remoteChatReport — /report: модель пишет текст для клиента, гость печатает
 // его в СВОЁМ окне (то же, что `report` в старой консоли). В историю чата
 // отчёт не подмешивается как вопрос — только как реплика ассистента.
+// Толкование для оператора — отдельно (/why), в отчёт оно не попадает.
 func (st *opState) remoteChatReport(history []Message, note string) []Message {
-	prompt := "Сформируй короткий отчёт для клиента на русском, простым языком: что проверили, " +
-		"что нашли, что делать дальше. Без блоков кода и без команд."
-	if note != "" {
-		prompt += " Учти заметку оператора: " + note
-	}
+	prompt := remoteReportUserPrompt(note)
 	hist := append(append([]Message(nil), history...), Message{Role: "user", Content: prompt})
+	fmt.Println("\n── ОТЧЁТ КЛИЕНТУ (уходит в его окно) ──")
 	text, _, provider, ttft, err := streamAnswer(st.cfg, hist, nil)
 	if err != nil {
 		fmt.Printf("\n[ERROR] отчёт не сформирован: %v\n", err)

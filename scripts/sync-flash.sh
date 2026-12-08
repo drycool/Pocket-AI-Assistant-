@@ -17,8 +17,14 @@ M="${1:-}"
 die() { echo "[ERROR] $*" >&2; exit 1; }
 
 if [[ -z "$M" ]]; then
+  # комплект может лежать в корне флешки или в подкаталоге (admin-stick/):
+  # сначала проверяем корень точки монтирования, затем каталоги на уровень ниже.
   for c in /media/"$USER"/* /run/media/"$USER"/* /media/*; do
     [[ -d "$c/scenarios" && -d "$c/Data" ]] && { M="$c"; break; }
+    for s in "$c"/*/; do
+      [[ -d "$s/scenarios" && -d "$s/Data" ]] && { M="${s%/}"; break; }
+    done
+    [[ -n "$M" ]] && break
   done
 fi
 [[ -n "$M" ]] || die "флешка не найдена. Подключите её и повторите (или укажите путь)."

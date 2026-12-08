@@ -47,6 +47,12 @@ bash "$ROOT/scripts/check-encoding.sh" "$ROOT/bin" "$ROOT/scripts/doctor.ps1" \
 rsync -a --exclude='*.bak-*' "$ROOT/bin/" "$M/bin/"
 rsync -a "$ROOT/scripts/doctor.ps1" "$ROOT/scripts/check-ollama.ps1" "$M/scripts/"
 
+# --- переводы строк на самой флешке: vfat копирует байты как есть, проверяем
+#     то, что реально увидит гостевая Windows (дефект 08.12.2026: LF в START.bat
+#     превращал меню в поток «is not recognized…»). ---
+bash "$ROOT/scripts/check-encoding.sh" "$M/START.bat" "$M/bin" "$M/scripts" \
+  || die "на флешке файлы с неверными переводами строк — запустить: bash scripts/fix-eol.sh \"$M\""
+
 # --- запасной путь: копия FastAgent/ ---
 rsync -a "$ROOT/FastAgent/fastagent.exe" "$M/FastAgent/" 2>/dev/null || true
 rsync -a "$ROOT/FastAgent/fastagent" "$ROOT/FastAgent/fastagent-linux-amd64" "$M/FastAgent/" 2>/dev/null || true

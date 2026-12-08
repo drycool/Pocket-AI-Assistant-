@@ -26,6 +26,15 @@ fi
 echo "[*] Комплект: $KIT (сборка $STAMP)"
 mkdir -p "$KIT/tests" "$KIT/scripts"
 
+# --- переводы строк и BOM: Windows-файлы обязаны быть CRLF (дефект 08.12.2026) ---
+# START.bat и лаунчеры, перезаписанные на Linux, получали LF; cmd.exe на LF-файле
+# съезжает по смещению после первой метки goto и выполняет обрывки строк
+# («'to' is not recognized…»). Нормализация идёт до копирования, чтобы контрольные
+# суммы считались уже с CRLF-версий; fix-eol идемпотентен.
+shopt -s nullglob
+bash "$ROOT/scripts/fix-eol.sh" "$ROOT"/*.bat "$ROOT/bin" "$ROOT/scripts"
+shopt -u nullglob
+
 # --- бинарники ---
 cp -f "$FA/fastagent.exe" "$KIT/fastagent.exe"
 [[ -f "$FA/fastagent" ]] && cp -f "$FA/fastagent" "$KIT/fastagent-linux-arm64"
@@ -103,6 +112,16 @@ cat > "$KIT/README-FIRST.txt" <<EOF
 - L0: [BLOCK] L0: команда не выполняется
 - L2-blk: живой [BLOCK] на «wevtutil cl System»
 - sfc/dism: итоги видны, «#< CLIXML» нет, «[timeout]»/«Error: 740» нет
+
+ЕСЛИ МЕНЮ НЕ ПОЯВИЛОСЬ
+----------------------
+Вместо меню сыплется «'to' is not recognized as an internal or external
+command» или «'BAT" goto CHECK_RUN' is not recognized» - значит у .bat неверные
+переводы строк (LF вместо CRLF). cmd.exe ищет метку goto по байтовому смещению,
+считая конец строки за два байта, и на LF-файле выполняет обрывки строк.
+Лечение только на рабочей машине (пересобрать и перезалить):
+  bash scripts/fix-eol.sh && bash scripts/make-fieldkit.sh && bash scripts/sync-flash.sh
+Проверка на флешке: bin\\doctor.bat - строка «Переводы строк: ... CRLF».
 
 ПОДРОБНО
 --------

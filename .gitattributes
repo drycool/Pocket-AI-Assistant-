@@ -1,0 +1,12 @@
+# Windows-файлы комплекта: CRLF в рабочей копии и в индексе — как есть байт в байт.
+# Иначе Linux-чекаут отдаёт LF, а cmd.exe на LF-батнике съезжает по байтовому
+# смещению после первой метки goto и выполняет обрывки строк (дефект 08.12.2026).
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+*.sh  text eol=lf
+
+*.exe binary
+*.png binary
+*.zip binary
+*.db  binary

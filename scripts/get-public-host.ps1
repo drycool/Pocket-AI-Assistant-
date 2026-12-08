@@ -1,4 +1,4 @@
-param([string]$Config = "")
+﻿param([string]$Config = "")
 
 # Печатает ТОЛЬКО host публичного эндпоинта из Data\config.public.json.
 # Единый источник истины: чтобы сменить публичный адрес (IP или DDNS-имя),

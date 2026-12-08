@@ -59,6 +59,152 @@
       ]
     },
     {
+      "id": "hw_disk_health",
+      "title": "Накопители: состояние и отказы (SMART)",
+      "priority": 1,
+      "timeout_sec": 120,
+      "commands": [
+        "powershell -NoProfile -Command \"Get-PhysicalDisk | Where-Object { $_.HealthStatus -ne 'Healthy' -or ($_.OperationalStatus -notlike 'OK*' -and $_.OperationalStatus -notlike 'Healthy*') } | ForEach-Object { 'DISK BAD: ' + $_.FriendlyName + ' health=' + $_.HealthStatus + ' op=' + $_.OperationalStatus }\""
+      ],
+      "rules": [
+        {
+          "regex": "DISK BAD:",
+          "problem_if": "found",
+          "message": "накопителей не в порядке: {n} — диск может отказывать, проверить SMART и заменить",
+          "ok_message": "состояние накопителей в норме (Healthy/OK)"
+        }
+      ]
+    },
+    {
+      "id": "hw_disk_smart",
+      "title": "SMART: предсказание отказа диска",
+      "priority": 1,
+      "timeout_sec": 60,
+      "commands": [
+        "wmic path Win32_DiskDrive get model,status"
+      ],
+      "rules": [
+        {
+          "regex": "Pred Fail",
+          "problem_if": "found",
+          "message": "SMART предсказывает отказ диска: {n} — менять накопитель, пока данные целы",
+          "ok_message": "предсказаний отказа SMART нет"
+        }
+      ]
+    },
+    {
+      "id": "hw_disk_wear",
+      "title": "Накопители: износ, температура, некорректируемые ошибки",
+      "priority": 2,
+      "timeout_sec": 120,
+      "commands": [
+        "powershell -NoProfile -Command \"Get-PhysicalDisk | Get-StorageReliabilityCounter | Where-Object { $_.Wear -ge 60 -or $_.Temperature -ge 55 -or $_.ReadErrorsUncorrected -gt 0 -or $_.WriteErrorsUncorrected -gt 0 } | ForEach-Object { 'DISK ALERT: device ' + $_.DeviceId + ' wear=' + $_.Wear + '% temp=' + $_.Temperature + 'C readunc=' + $_.ReadErrorsUncorrected + ' writeunc=' + $_.WriteErrorsUncorrected }\""
+      ],
+      "rules": [
+        {
+          "regex": "DISK ALERT:",
+          "problem_if": "found",
+          "message": "накопителей в зоне риска (износ 60 %+, перегрев, некорректируемые ошибки): {n} — данные пора сохранить",
+          "ok_message": "износ и температура накопителей в норме"
+        }
+      ]
+    },
+    {
+      "id": "hw_disk_io",
+      "title": "Журнал disk: ошибки ввода-вывода",
+      "priority": 1,
+      "timeout_sec": 120,
+      "commands": [
+        "powershell -NoProfile -Command \"Get-WinEvent -FilterHashtable @{LogName='System';ProviderName='disk';StartTime=(Get-Date).AddDays(-14)} -MaxEvents 200 | Where-Object { @(7,11,51,55,98,129,153) -contains $_.Id } | ForEach-Object { 'IO ERR: ' + $_.Id + ' ' + $_.TimeCreated.ToString('yyyy-MM-dd HH:mm') }\""
+      ],
+      "rules": [
+        {
+          "regex": "IO ERR:",
+          "problem_if": "found",
+          "message": "ошибок ввода-вывода за 14 дней: {n} — кабель, накопитель или контроллер",
+          "ok_message": "ошибок ввода-вывода за 14 дней нет"
+        }
+      ]
+    },
+    {
+      "id": "hw_whea",
+      "title": "Аппаратные ошибки (WHEA): память, CPU, PCIe",
+      "priority": 2,
+      "timeout_sec": 120,
+      "commands": [
+        "powershell -NoProfile -Command \"Get-WinEvent -FilterHashtable @{LogName='System';ProviderName='Microsoft-Windows-WHEA-Logger';StartTime=(Get-Date).AddDays(-14)} -MaxEvents 50 | ForEach-Object { 'WHEA: ' + $_.Id + ' ' + $_.LevelDisplayName + ' ' + $_.TimeCreated.ToString('yyyy-MM-dd HH:mm') }\""
+      ],
+      "rules": [
+        {
+          "regex": "WHEA:",
+          "problem_if": "found",
+          "message": "аппаратных ошибок (WHEA) за 14 дней: {n} — смотреть память, CPU, PCIe (не софт)",
+          "ok_message": "аппаратных ошибок WHEA за 14 дней нет"
+        }
+      ]
+    },
+    {
+      "id": "hw_thermal",
+      "title": "Температура (ACPI): перегрев",
+      "priority": 2,
+      "timeout_sec": 90,
+      "commands": [
+        "powershell -NoProfile -Command \"Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature | Where-Object { ($_.CurrentTemperature/10) - 273.15 -ge 85 } | ForEach-Object { 'HOT: ' + $_.InstanceName + ' ' + [math]::Round(($_.CurrentTemperature/10)-273.15,1) + 'C' }\""
+      ],
+      "rules": [
+        {
+          "regex": "HOT:",
+          "problem_if": "found",
+          "message": "зон с температурой 85 °C и выше: {n} — проверить кулер, термопасту, пыль",
+          "ok_message": "перегрева нет (или датчик температуры не отдаёт данные)"
+        }
+      ]
+    },
+    {
+      "id": "hw_battery",
+      "title": "Батарея: износ по ёмкости",
+      "priority": 2,
+      "timeout_sec": 60,
+      "commands": [
+        "powershell -NoProfile -Command \"Get-CimInstance -Namespace root/wmi -ClassName BatteryStaticData | ForEach-Object { $d=$_.DesignedCapacity; $f=(Get-CimInstance -Namespace root/wmi -ClassName BatteryFullChargedCapacity | Select-Object -First 1).FullChargedCapacity; if ($d -gt 0 -and $f -gt 0 -and (100 - 100*$f/$d) -ge 60) { 'BATT WEAR: ' + [math]::Round(100 - 100*$f/$d) + '% (полная ' + $f + ' из ' + $d + ')' } }\""
+      ],
+      "rules": [
+        {
+          "regex": "BATT WEAR:",
+          "problem_if": "found",
+          "message": "износ батареи 60 % и больше: {n} — замена по ресурсу",
+          "ok_message": "износ батареи в норме (или батареи нет)"
+        }
+      ]
+    },
+    {
+      "id": "hw_pnp",
+      "title": "Устройства с ошибкой драйвера",
+      "priority": 2,
+      "timeout_sec": 120,
+      "commands": [
+        "powershell -NoProfile -Command \"Get-PnpDevice -Status Error | ForEach-Object { 'PNP ERR: ' + $_.FriendlyName + ' ' + $_.InstanceId }\""
+      ],
+      "rules": [
+        {
+          "regex": "PNP ERR:",
+          "problem_if": "found",
+          "message": "устройств с ошибкой драйвера: {n} — это железо или драйвер, а не журнал",
+          "ok_message": "устройств с ошибкой драйвера нет"
+        }
+      ]
+    },
+    {
+      "id": "hw_mem",
+      "title": "Память: планки, объём, частота",
+      "priority": 3,
+      "timeout_sec": 60,
+      "commands": [
+        "wmic memorychip get devicelocator,capacity,speed,manufacturer,partnumber"
+      ],
+      "rules": []
+    },
+    {
       "id": "errors_system",
       "title": "Критические ошибки в журнале System",
       "priority": 1,

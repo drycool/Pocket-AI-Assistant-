@@ -128,6 +128,17 @@ var toolRegistry = []ToolSpec{
 			`"required":["pattern"]}`,
 	},
 	{
+		Name: "hardware_health",
+		Description: "Здоровье ЖЕЛЕЗА (только чтение, 5–40 с): SMART/состояние накопителей, " +
+			"износ и температура дисков, некорректируемые ошибки чтения/записи, ошибки ввода-вывода, " +
+			"аппаратные ошибки WHEA (память, CPU, PCIe), износ батареи, температура ACPI, память, " +
+			"устройства с ошибкой драйвера, дампы BSOD. Формат key=value + список замечаний. " +
+			"Когда вопрос «умирает ли диск / перегревается ли машина / не сыплется ли железо» — " +
+			"этот инструмент; quick_probe — про состояние ОС.",
+		Level:  L1Read,
+		Schema: `{"type":"object","properties":{}}`,
+	},
+	{
 		Name: "quick_probe",
 		Description: "Быстрый снимок этого ПК за один заход (~10 с, только чтение): " +
 			"ОС, память, свободное место, IP и DNS, слушающие порты, установленные соединения, " +
@@ -195,7 +206,7 @@ func toolSummary(level int) string {
 // фиксирован. write_file — изменение (VNeedsYes), MCP — чужое (только L3).
 func classifyTool(name string, level int) Verdict {
 	switch name {
-	case "read_file", "grep_search", "file_glob_search", "quick_probe":
+	case "read_file", "grep_search", "file_glob_search", "quick_probe", "hardware_health":
 		if level >= L1Read {
 			return VReadOnly
 		}
@@ -352,6 +363,8 @@ func execTool(name string, args map[string]any) (string, error) {
 		return toolFileGlobSearch(args)
 	case "quick_probe":
 		return toolQuickProbe(args)
+	case "hardware_health":
+		return toolHardwareHealth(args)
 	case "write_file":
 		return toolWriteFile(args)
 	}

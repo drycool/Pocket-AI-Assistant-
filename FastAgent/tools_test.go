@@ -245,6 +245,8 @@ func TestClassifyToolLevels(t *testing.T) {
 		{"read_file", 1, VReadOnly},
 		{"quick_probe", 1, VReadOnly},
 		{"quick_probe", 0, VForbidden},
+		{"hardware_health", 1, VReadOnly},
+		{"hardware_health", 0, VForbidden},
 		{"grep_search", 1, VReadOnly},
 		{"write_file", 0, VForbidden},
 		{"write_file", 1, VNotAllowed},
@@ -263,13 +265,27 @@ func TestToolDefsFilteredByLevel(t *testing.T) {
 	if defs := toolDefsForLevel(0); len(defs) != 0 {
 		t.Fatalf("на L0 инструментов быть не должно: %d", len(defs))
 	}
-	l1 := toolDefsForLevel(1)
-	if len(l1) != 4 {
-		t.Fatalf("на L1 ожидались 4 read-инструмента, получено %d", len(l1))
+	// Состав проверяем по именам, а не по числу: иначе каждый новый
+	// read-инструмент ломает тест, и правка теста скрывает настоящую поломку.
+	names := func(defs []ToolDef) map[string]bool {
+		m := map[string]bool{}
+		for _, d := range defs {
+			m[d.Function.Name] = true
+		}
+		return m
 	}
-	l2 := toolDefsForLevel(2)
-	if len(l2) != 5 {
-		t.Fatalf("на L2 ожидались 5 инструментов, получено %d", len(l2))
+	l1 := names(toolDefsForLevel(1))
+	for _, want := range []string{"read_file", "grep_search", "file_glob_search", "quick_probe", "hardware_health"} {
+		if !l1[want] {
+			t.Errorf("на L1 нет инструмента %q: %v", want, l1)
+		}
+	}
+	if l1["write_file"] {
+		t.Error("на L1 write_file показываться не должен")
+	}
+	l2 := names(toolDefsForLevel(2))
+	if !l2["write_file"] {
+		t.Errorf("на L2 нет write_file: %v", l2)
 	}
 }
 

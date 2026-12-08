@@ -28,7 +28,7 @@ set -euo pipefail
 [[ $# -gt 0 ]] || { echo "Использование: $0 <каталог> [...]" >&2; exit 1; }
 
 python3 - "$@" <<'PY'
-import os, sys
+import os, re, sys
 
 EXTS = (".bat", ".cmd", ".ps1", ".txt", ".md", ".json", ".sh")
 ALLOWED = (9, 10, 13)
@@ -91,6 +91,27 @@ for target in sys.argv[1:]:
                            f" Исправить: bash scripts/fix-eol.sh")
         elif low.endswith(".sh") and cr:
             bad.append(f"{p}: CR в .sh ({cr}) — скрипт не запустится под bash")
+
+        # 4. путь «каталогом выше» без завершающего "\" (дефект 08.12.2026).
+        #    set "USB_DRIVE=%~dp0.." + "%USB_DRIVE%fastagent.exe" даёт
+        #    "...\bin\..fastagent.exe" — это ИМЯ файла из точек, а не файл в
+        #    родительском каталоге. Так молча падал пункт [8] меню:
+        #    «Не найден fastagent.exe ни в корне флешки…». Переменная, равная
+        #    "...\..", законна, только если её используют как "%VAR%\имя".
+        if low.endswith((".bat", ".cmd")):
+            text = data.decode("utf-8", "replace")
+            for m in re.finditer(r'(?im)^[ \t]*set[ \t]+"([A-Za-z_][A-Za-z0-9_]*)=([^"\r\n]*)"', text):
+                name, value = m.group(1), m.group(2).strip()
+                if not value.endswith(".."):
+                    continue
+                for use in re.finditer(r"%(" + re.escape(name) + r")%([^\s])", text):
+                    if use.group(2) not in '\\"/%&':
+                        line = text[:use.start()].count("\n") + 1
+                        bad.append(f"{p}: строка {line}: {name}={value} без завершающего «\\», "
+                                   f"а используется как «%{name}%{use.group(2)}…» — склеится в "
+                                   f"«..{use.group(2)}…». Добавьте «\\» в конец значения "
+                                   f"(или напишите «%{name}%\\…» при использовании)")
+                        break
 
 for msg in bad:
     print(f"[ERROR] {msg}")

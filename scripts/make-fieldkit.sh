@@ -61,7 +61,10 @@ cp -f "$ROOT/scripts/doctor.ps1"           "$KIT/scripts/doctor.ps1"
 # проверка связи с локальной моделью (пункт [5] меню): тот же движок, что и на флешке
 cp -f "$ROOT/bin/check-ollama.bat"         "$KIT/bin/check-ollama.bat"
 cp -f "$ROOT/scripts/check-ollama.ps1"     "$KIT/scripts/check-ollama.ps1"
-echo "[+] bin/doctor.bat + bin/check-ollama.bat + scripts/doctor.ps1 + scripts/check-ollama.ps1"
+# удалённая диагностика (пункт [8]): гость звонит на брокер pi5 сам, ключей нет.
+# Без этого файла пункт [8] в комплекте отвечал «Не найден bin\agent-remote.bat».
+cp -f "$ROOT/bin/agent-remote.bat"         "$KIT/bin/agent-remote.bat"
+echo "[+] bin/doctor.bat + bin/check-ollama.bat + bin/agent-remote.bat + scripts/doctor.ps1 + scripts/check-ollama.ps1"
 
 # --- сценарии оператора (R5): корень + разделы (medoc/, network/, …) ---
 mkdir -p "$KIT/scenarios"
@@ -94,7 +97,9 @@ cat > "$KIT/README-FIRST.txt" <<EOF
 2. Запустить из КОРНЯ флешки (не из FieldKit):
    START.bat (правый клик → «Запуск от имени администратора»).
    [6] — чат с агентом: обычный или по кейсу (проверенные действия из scenarios\);
-   [7] — полевой тест: 8 сессий, обе самопроверки и -ask, один отчёт.
+   [7] — полевой тест: 8 сессий, обе самопроверки и -ask, один отчёт;
+   [8] — удалённая диагностика: гость открывает сессию сам и показывает код
+         оператору (нужен интернет: гость звонит на брокер pi5).
 3. Отдать сводный отчёт:
    Data\logs\field-test-<штамп>.txt  (главный файл)
    Data\logs\field-L*-*.txt, field-ask-*.txt, field-policy-*.txt, field-selftest-*.txt
@@ -142,6 +147,8 @@ bin\doctor.bat                полевая проверка комплекта
 scripts\doctor.ps1            её движок (PowerShell 3.0+, Win7 — поставить WMF)
 bin\check-ollama.bat          проверка связи с Qwen4 через шлюз pi5 (пункт [5])
 scripts\check-ollama.ps1      её движок
+bin\agent-remote.bat          удалённая диагностика (пункт [8]): гость звонит сам,
+                              оператор работает со своего терминала
 tests/                        входные файлы 8 полевых сессий
 scripts/field-test-fastagent.bat  прогонщик (из корня флешки — START.bat [7])
 SHA256SUMS.txt                контрольные суммы (проверка: sha256sum -c)
@@ -158,6 +165,7 @@ bash "$ROOT/scripts/check-encoding.sh" "$KIT"
             FIELD-TEST.md RUN-FIELD-TEST.txt RUN-REMOTE-TEST.txt README-FIRST.txt START.bat tests/*.txt \
             bin/doctor.bat scripts/doctor.ps1 \
             bin/check-ollama.bat scripts/check-ollama.ps1 \
+            bin/agent-remote.bat \
             scripts/field-test-fastagent.bat > SHA256SUMS.txt 2>/dev/null || true
   find scenarios -name '*.json' | sort | xargs sha256sum >> SHA256SUMS.txt
   [[ -f scenarios/README.md ]] && sha256sum scenarios/README.md >> SHA256SUMS.txt

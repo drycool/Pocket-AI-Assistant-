@@ -14,11 +14,25 @@ rem     fastagent -remote list      выбрать ждущего гостя и�
 rem     fastagent -remote <код>     подключиться по коду с экрана
 rem ============================================================
 
-set "USB_DRIVE=%~dp0.."
+rem Корень комплекта = bin\.. . Завершающий "\" обязателен: без него
+rem "%USB_DRIVE%fastagent.exe" склеивается в "...\bin\..fastagent.exe"
+rem (имя файла из точек, а не «каталогом выше») — файла нет, и пункт [8]
+rem меню падал «Не найден fastagent.exe». Дефект 08.12.2026; тот же класс,
+rem что и раскладка корня в agent-fast.bat (0aa7ba6).
+set "USB_DRIVE=%~dp0..\"
+rem Три раскладки, в которых bat оказывается на гостевом ПК:
+rem   1) комплект в корне носителя:  <корень>\fastagent.exe
+rem   2) репозиторий / флешка:       <корень>\FastAgent\fastagent.exe
+rem   3) гость положил exe рядом с этим bat (см. шапку выше)
 set "EXE=%USB_DRIVE%fastagent.exe"
 if not exist "%EXE%" set "EXE=%USB_DRIVE%FastAgent\fastagent.exe"
+if not exist "%EXE%" set "EXE=%~dp0fastagent.exe"
 if not exist "%EXE%" (
-    echo [ERROR] Не найден fastagent.exe ни в корне флешки, ни в FastAgent\fastagent.exe
+    echo [ERROR] Не найден fastagent.exe. Искал:
+    echo         %USB_DRIVE%fastagent.exe
+    echo         %USB_DRIVE%FastAgent\fastagent.exe
+    echo         %~dp0fastagent.exe
+    echo         Положите fastagent.exe в корень комплекта, в FastAgent\ или рядом с этим bat.
     pause
     exit /b 1
 )

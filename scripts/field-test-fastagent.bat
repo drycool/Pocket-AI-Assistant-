@@ -81,11 +81,16 @@ rem     08.12.2026: агент читал конфиг на уровень вы�
 rem     сессий отработали впустую с «[ERROR] В конфиге нет провайдеров», и это
 rem     выяснилось только после прогона. Лучше остановиться здесь и сказать
 rem     прямо, какой путь он видит. ---
-echo [*] Пути агента (data= / config=):
-"%EXE%" -paths
-if errorlevel 3 (
+rem --- строки data=/config= сохраняем в сводный отчёт: без них по присланному
+rem     файлу не видно, куда смотрел агент (дефект 08.12.2026) ---
+set "PATHOUT=%LOGDIR%\field-paths-!STAMP!.txt"
+echo === [paths] где агент ищет Data и config.fast.json === > "!PATHOUT!"
+"%EXE%" -paths >> "!PATHOUT!" 2>&1
+set "PATHRC=!ERRORLEVEL!"
+type "!PATHOUT!"
+if not "!PATHRC!"=="0" (
     echo [ERROR] Агент не находит Data\config.fast.json — тест не имеет смысла.
-    echo         Сравните строку config= выше с реальным "%CFG%".
+    echo         Строка config= выше — где он ищет; реальный конфиг: "%CFG%".
     pause
     exit /b 1
 )
@@ -156,7 +161,7 @@ call :RUN "L2-tools" "2" "field-L2-tools.txt" "write_file: y -> запись, n 
 call :RUN "L2-sfc" "2" "field-L2-sfc.txt"   "проверка целостности: sfc + dism (подтверждение y)"
 
 rem --- сводный отчёт + журнал действий ---
-copy /b "%LOGDIR%\field-L0-!STAMP!.txt" + "%LOGDIR%\field-L1-!STAMP!.txt" + "%LOGDIR%\field-L1-tools-!STAMP!.txt" + "%LOGDIR%\field-L2-no-!STAMP!.txt" + "%LOGDIR%\field-L2-yes-!STAMP!.txt" + "%LOGDIR%\field-L2-blk-!STAMP!.txt" + "%LOGDIR%\field-L2-tools-!STAMP!.txt" + "%LOGDIR%\field-L2-sfc-!STAMP!.txt" + "%LOGDIR%\field-ask-!STAMP!.txt" + "%LOGDIR%\field-policy-!STAMP!.txt" + "%LOGDIR%\field-selftest-!STAMP!.txt" "%REPORT%" >nul 2>&1
+copy /b "%LOGDIR%\field-L0-!STAMP!.txt" + "%LOGDIR%\field-L1-!STAMP!.txt" + "%LOGDIR%\field-L1-tools-!STAMP!.txt" + "%LOGDIR%\field-L2-no-!STAMP!.txt" + "%LOGDIR%\field-L2-yes-!STAMP!.txt" + "%LOGDIR%\field-L2-blk-!STAMP!.txt" + "%LOGDIR%\field-L2-tools-!STAMP!.txt" + "%LOGDIR%\field-L2-sfc-!STAMP!.txt" + "%LOGDIR%\field-ask-!STAMP!.txt" + "%LOGDIR%\field-policy-!STAMP!.txt" + "%LOGDIR%\field-selftest-!STAMP!.txt" + "%LOGDIR%\field-paths-!STAMP!.txt" "%REPORT%" >nul 2>&1
 if exist "%LOGDIR%\actions_*.log" (
     echo. >> "%REPORT%"
     echo ===== ЖУРНАЛ ДЕЙСТВИЙ ===== >> "%REPORT%"

@@ -159,13 +159,15 @@ L2-sfc:   sfc /scannow + dism /restorehealth → y → реальные коды
   admin-stick\Data\logs\field-ask-*.txt      <- проверка -ask
   admin-stick\Data\logs\field-policy-*.txt   <- политика (ожидаем 30/30 OK)
   admin-stick\Data\logs\field-selftest-*.txt <- самопроверка (ожидаем 6/6 OK)
+  admin-stick\Data\logs\field-paths-*.txt  <- data=/config=: где агент ищет конфиг
   admin-stick\Data\logs\actions_*.log        <- журнал выполненных команд
 
 ЧТО ОТМЕТИТЬ ДОПОЛНИТЕЛЬНО
 --------------------------
 - Строку прав из шапки (администратор / обычный пользователь).
 - Сработал ли SmartScreen/антивирус на fastagent.exe.
-- Итог doctor [9]: сколько OK / [!] / [FAIL] — и какие именно.
+- Итог doctor [9]: сколько OK / [!] / [FAIL] — и какие именно. Строка
+  «Пути агента» должна быть [OK] и указывать на ...\Data комплекта.
 - Реальная скорость: ttft в строке [v]. Тёплая локальная Qwen4 — ~2 с,
   холодная побудка gpu2 через шлюз pi5 — до ~20 с (это не «зависло»).
 - Какой провайдер ответил: Local-qwen4-gpu2-via-Pi или DeepSeek-Cloud.
